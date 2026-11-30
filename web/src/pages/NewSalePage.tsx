@@ -11,6 +11,7 @@ import { Button } from '../ui/Button'
 import { Entrada, TalonCifra } from '../ui/Entrada'
 import { Menu } from '../ui/Menu'
 import { Stepper } from '../ui/Stepper'
+import { CobroAlVender } from './CobroAlVender'
 
 interface CreatedSale {
   sale: Sale
@@ -162,6 +163,8 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
             `En la demo no se mandan mails: la entrada que le llegaría a ${created.sale.buyer_email} es este link.`}
           {created.emailStatus === 'none' && 'Sin mail: compartile el link, o en la puerta la buscan por nombre.'}
         </p>
+        {/* Cobrar acá mismo: el comprador casi siempre paga en el momento. */}
+        {!created.sale.is_comp && <CobroAlVender sale={created.sale} directoACaja={isAdmin} />}
         <ShareLinkButton
           sale={created.sale}
           fn={functions.data?.functions.find((f) => f.id === created.sale.function_id)}

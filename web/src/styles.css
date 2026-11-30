@@ -867,6 +867,16 @@ button.rule__c:hover { color: var(--ink) }
 .cobrar > .mini { align-self: stretch }
 .cobrar__b { align-self: stretch; display: flex; gap: var(--s1) }
 .cobrar__b .btn { flex: 1; text-align: center }
+/* El cobro en "Venta registrada": la caja de lo que falta y, una vez cobrado, el verde. */
+.cobrar--caja { background: var(--warn-soft); padding: var(--s3); border-bottom: 0; align-items: stretch }
+.cobrar__top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2) }
+.cobrar--caja .lbl { color: var(--warn) }
+.cobrar__monto { font-family: var(--fd); font-size: 28px; line-height: 1; color: var(--warn) }
+.cobrar__pie { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); flex-wrap: wrap }
+.cobrado { background: var(--ok-soft); color: var(--ok); padding: var(--s3); display: flex; align-items: center; gap: var(--s2) }
+.cobrado__t { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.cobrado__t b { font-size: var(--t-body); font-weight: 600 }
+.cobrado .card__a { min-height: 44px; padding: 0 4px }
 
 /* Carrusel: la tira encastra en cada tarjeta. El padding deja lugar a la sombra
    dura del hover; el margen negativo mantiene alineada la primera tarjeta. */
