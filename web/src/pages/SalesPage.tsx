@@ -153,6 +153,47 @@ function FuncionCell({
   )
 }
 
+/**
+ * La última de la regla: todas las funciones juntas. Elegida, la lista trae
+ * las ventas de toda la temporada, cada una con la fecha de su función.
+ */
+function TemporadaCell({
+  funciones,
+  recaudado,
+  mias,
+  on,
+  onClick,
+}: {
+  funciones: ShowFunction[]
+  /** Lo recaudado en toda la temporada (sólo dirección). */
+  recaudado?: number
+  /** En "Mis ventas": lo que vendió quien mira en la temporada. */
+  mias?: { tickets: number; pending_cents: number }
+  on: boolean
+  onClick: () => void
+}) {
+  const vendidas = funciones.reduce((acc, fn) => acc + fn.sold, 0)
+  const capacidad = funciones.reduce((acc, fn) => acc + fn.capacity, 0)
+  const cuantas = `${funciones.length} ${funciones.length === 1 ? 'función' : 'funciones'}`
+  const vendiste = mias ? `vendiste ${mias.tickets}` : null
+
+  if (!on) {
+    return <Entrada chica label="Toda la temporada" nombre={`${vendidas}/${capacidad}`} talon={vendiste ?? cuantas} onClick={onClick} />
+  }
+  const partes = mias
+    ? [vendiste, mias.pending_cents > 0 ? `te deben ${formatMoney(mias.pending_cents)}` : null]
+    : [cuantas, recaudado !== undefined ? `${formatMoney(recaudado)} recaudado` : null]
+  return (
+    <Entrada
+      chica
+      tono="ticket"
+      label="Toda la temporada"
+      nombre={`${vendidas}/${capacidad}`}
+      talon={partes.filter(Boolean).join(' · ')}
+    />
+  )
+}
+
 // --- Ventas · Mis ventas (C22) -----------------------------------------------
 
 /**
@@ -214,6 +255,8 @@ export function SalesPage() {
   const filtroPedido = parseFiltro(searchParams.get('filtro'))
   const filtro = filtroPedido === 'cortesias' && user?.role !== 'admin' ? 'todas' : filtroPedido
   const fnDeURL = Number(searchParams.get('fn')) || undefined
+  // ?fn=todas: las ventas de todas las funciones de la temporada juntas.
+  const todasFn = searchParams.get('fn') === 'todas'
   const [q, setQ] = useState('')
   const [debouncedQ, setDebouncedQ] = useState('')
   // Desde Rendiciones se puede llegar ya filtrado por una corista.
@@ -294,20 +337,34 @@ export function SalesPage() {
   const misTotales = new Map((misQ.data?.function_totals ?? []).map((t) => [t.function_id, t]))
   const misEntradas = misQ.data?.summary.tickets_sold ?? 0
   const funciones = useMemo(() => funcionesQ.data?.functions ?? [], [funcionesQ.data])
-  const elegida = funciones.find((fn) => fn.id === fnDeURL) ?? porDefecto(funciones)
+  const elegida = todasFn ? undefined : (funciones.find((fn) => fn.id === fnDeURL) ?? porDefecto(funciones))
   const recaudado = new Map((resumenQ.data?.functions ?? []).map((f) => [f.id, f.collected_cents]))
+  const recaudadoTemporada = resumenQ.data?.functions.reduce((acc, f) => acc + f.collected_cents, 0)
 
-  // Quién tiene cupo en la función elegida: las opciones del filtro "Corista".
+  // Las opciones del filtro "Corista": con una función, quién tiene cupo en
+  // ella; con toda la temporada, quién vendió algo.
   const tablero = useQuery({
     queryKey: ['function-allocations', elegida?.id],
     queryFn: () => api.functionAllocations(elegida!.id),
     enabled: isAdmin && elegida !== undefined,
   })
-  const coristas = (tablero.data?.allocations ?? [])
-    .filter((a) => a.assigned > 0 || a.sold > 0)
-    .sort((a, b) => b.sold - a.sold)
+  const vendedoras = useQuery({
+    queryKey: ['sellers-with-sales', seasonId],
+    queryFn: () => api.sellersWithSales({ seasonId }),
+    enabled: isAdmin && todasFn && seasonId !== undefined,
+  })
+  const coristas: Array<{ user_id: number; seller_name: string; hint: string }> = todasFn
+    ? (vendedoras.data?.sellers ?? []).map((v) => ({
+        user_id: v.id,
+        seller_name: v.name,
+        hint: `${v.sales} ${v.sales === 1 ? 'venta' : 'ventas'}`,
+      }))
+    : (tablero.data?.allocations ?? [])
+        .filter((a) => a.assigned > 0 || a.sold > 0)
+        .sort((a, b) => b.sold - a.sold)
+        .map((a) => ({ user_id: a.user_id, seller_name: a.seller_name, hint: `vendió ${a.sold} de ${a.assigned}` }))
 
-  const elegir = (id: number) => {
+  const elegir = (id: number | 'todas') => {
     const next = new URLSearchParams(searchParams)
     next.set('fn', String(id))
     setSearchParams(next, { replace: true })
@@ -324,11 +381,13 @@ export function SalesPage() {
   // Buscar es por toda la temporada: quien busca a "Roberto" no siempre sabe
   // a qué función fue. Sin búsqueda, la lista es la de la función elegida.
   const buscando = debouncedQ.trim() !== ''
+  // Sin una función elegida, cada fila dice de qué fecha es.
+  const variasFunciones = buscando || todasFn
   const filtros = {
     seasonId,
     q: debouncedQ || undefined,
     status: A_STATUS[filtro],
-    functionId: buscando ? undefined : elegida?.id,
+    functionId: variasFunciones ? undefined : elegida?.id,
     mine: mias || undefined,
     sellerId: isAdmin && !mias ? sellerId : undefined,
   }
@@ -338,7 +397,7 @@ export function SalesPage() {
     queryFn: ({ pageParam }) => api.listSales({ ...filtros, cursor: pageParam }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor,
-    enabled: seasonId !== undefined && (buscando || elegida !== undefined),
+    enabled: seasonId !== undefined && (variasFunciones || elegida !== undefined),
   })
 
   const paginas = list.data?.pages ?? []
@@ -357,7 +416,7 @@ export function SalesPage() {
 
   const titulo = buscando
     ? 'Resultados · toda la temporada'
-    : `${mias ? 'Mis ventas' : 'Ventas'} · ${elegida ? dayAndMonthShort(elegida.starts_at) : ''}${seller ? ` · ${primerNombre(seller)}` : ''}`
+    : `${mias ? 'Mis ventas' : 'Ventas'} · ${todasFn ? 'toda la temporada' : elegida ? dayAndMonthShort(elegida.starts_at) : ''}${seller ? ` · ${primerNombre(seller)}` : ''}`
 
   const filtroCorista = isAdmin && !mias && (
     <Menu
@@ -371,11 +430,11 @@ export function SalesPage() {
           options: [{ id: 'todas', label: 'Todas las coristas', onSelect: () => setSellerId(undefined) }],
         },
         {
-          label: elegida ? `Con cupo el ${dayAndMonthShort(elegida.starts_at)}` : undefined,
+          label: todasFn ? 'Vendieron en la temporada' : elegida ? `Con cupo el ${dayAndMonthShort(elegida.starts_at)}` : undefined,
           options: coristas.map((c) => ({
             id: String(c.user_id),
             label: c.seller_name,
-            hint: `vendió ${c.sold} de ${c.assigned}`,
+            hint: c.hint,
             onSelect: () => setSellerId(c.user_id),
           })),
         },
@@ -401,12 +460,12 @@ export function SalesPage() {
           <Row
             title={
               filtro === 'deben' && !buscando
-                ? 'Nadie debe nada en esta función'
+                ? `Nadie debe nada en ${todasFn ? 'la temporada' : 'esta función'}`
                 : buscando || filtro !== 'todas' || (sellerId !== undefined && !mias)
                   ? 'No hay ventas que coincidan'
                   : mias
-                    ? 'No vendiste en esta función'
-                    : 'Todavía no hay ventas en esta función'
+                    ? `No vendiste en ${todasFn ? 'la temporada' : 'esta función'}`
+                    : `Todavía no hay ventas en ${todasFn ? 'la temporada' : 'esta función'}`
             }
           />
         ) : (
@@ -417,7 +476,7 @@ export function SalesPage() {
             const sub = anulada
               ? `anulada el ${dayAndMonthShort(sale.voided_at!)}`
               : [
-                  buscando ? dayAndMonthShort(sale.function_starts_at) : null,
+                  variasFunciones ? dayAndMonthShort(sale.function_starts_at) : null,
                   isAdmin && !mias ? primerNombre(sale.seller_name) : null,
                   cuantas,
                   sale.over_capacity ? 'sobre cupo' : null,
@@ -521,6 +580,15 @@ export function SalesPage() {
               onRepartir={() => setRepartir(true)}
             />
           ))}
+          {funciones.length > 1 && (
+            <TemporadaCell
+              funciones={funciones}
+              recaudado={recaudadoTemporada}
+              mias={mias ? { tickets: misEntradas, pending_cents: misQ.data?.summary.pending_cents ?? 0 } : undefined}
+              on={!buscando && todasFn}
+              onClick={() => elegir('todas')}
+            />
+          )}
         </div>
       )}
 

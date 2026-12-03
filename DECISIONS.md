@@ -1798,3 +1798,12 @@ dos ventas a su nombre eran dos links, dos WhatsApp y dos filas en la puerta.
 - No a una venta anulada ni a una función que ya pasó.
 - Nueva venta avisa si el nombre o el mail ya compró para esa función y ofrece
   "Sumarle a esa venta" o "Es otra persona".
+
+## Ventas: toda la temporada junta
+
+La regla de funciones de Ventas suma una última entrada, "Toda la temporada"
+(`?fn=todas`): la lista trae las ventas de todas las funciones, cada fila con la
+fecha de su función, como al buscar. La que se abre por defecto sigue siendo la
+próxima función. Con toda la temporada, el filtro "Corista" ofrece a quienes
+vendieron en la temporada (no hay un cupo que mirar), y "repartir" no aparece
+porque es de una función.
