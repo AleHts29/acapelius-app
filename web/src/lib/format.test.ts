@@ -183,4 +183,10 @@ describe('mensajeEntradas', () => {
     expect(msg).not.toContain('📍')
     expect(msg).not.toContain('Cómo llegar')
   })
+  it('con entradas sumadas avisa cuántas se sumaron y cuántas tiene ahora', () => {
+    const msg = mensajeEntradas('Laura Gómez', 'https://x/k/1', fn, { cantidad: 3, sumadas: 1 })
+    expect(msg).toContain('🎫 Te sumamos 1 entrada: ahora tenés tus 3 entradas para *Acapelius*')
+    expect(msg).not.toContain('Acá están')
+    expect(msg).toContain('👉 *Tus entradas:* https://x/k/1')
+  })
 })

@@ -1777,3 +1777,24 @@ billetera. Es la única pieza redonda de la barra: tiene que encontrarse sin mir
 función hoy abre directo la puerta; sin función, la pantalla de Puerta explica qué hay.
 Para quedar centrado con dos de cada lado, dirección suma Rendiciones como pestaña; una
 corista tiene una pantalla menos y queda Mi plata sola a la derecha.
+
+## Sumar entradas a una venta que ya existe
+
+Cuando alguien que ya compró avisa que viene con otra persona, se le suman
+entradas a la misma venta (`POST /api/sales/{id}/tickets`) en vez de hacerle una
+nueva. Así sigue con un solo link, un solo mail y una sola cuenta de lo que debe;
+dos ventas a su nombre eran dos links, dos WhatsApp y dos filas en la puerta.
+
+- Las nuevas van al **precio de hoy**; las que ya tenía quedan como se vendieron.
+  Lo cobrado no se toca: si estaba paga, pasa a deber lo de las nuevas, y la
+  ficha muestra el cobro arriba como al vender.
+- Mismos controles que una venta: cupo de la función (dirección puede sumar
+  sobre cupo) y, para la corista, su cupo personal. La corista suma sólo a sus
+  ventas; dirección, a cualquiera y sin cupo personal. Las sumadas por dirección
+  a la venta de una corista cuentan como vendidas por ella (la venta es suya).
+- Las QR de antes no cambian y el link de siempre muestra todas. Sale un mail
+  nuevo con todas juntas que arranca con "Te sumamos N entradas"; el WhatsApp de
+  la ficha dice lo mismo. El mail y el mensaje viejos quedan como estaban.
+- No a una venta anulada ni a una función que ya pasó.
+- Nueva venta avisa si el nombre o el mail ya compró para esa función y ofrece
+  "Sumarle a esa venta" o "Es otra persona".

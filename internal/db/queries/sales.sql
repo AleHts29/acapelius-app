@@ -50,8 +50,8 @@ WHERE f.id = sqlc.arg(function_id)::bigint
 RETURNING *;
 
 -- name: CreateTicket :one
--- Se llama justo despues de CreateSale, con un sale_id recien creado por la
--- misma transaccion: la venta ya fue verificada.
+-- Se llama justo despues de CreateSale o AddTicketsToSale, con el sale_id que
+-- devolvio esa misma transaccion: la venta ya fue verificada.
 INSERT INTO tickets (sale_id, code)
 VALUES (sqlc.arg(sale_id)::bigint, sqlc.arg(code)::text)
 RETURNING *;
@@ -128,6 +128,21 @@ SET buyer_name  = sqlc.arg(buyer_name)::text,
     buyer_phone = sqlc.narg(buyer_phone),
     function_id = sqlc.arg(function_id)::bigint,
     over_capacity = sqlc.arg(over_capacity)::boolean
+FROM functions f
+JOIN seasons se ON se.id = f.season_id
+WHERE f.id = s.function_id
+  AND s.id = sqlc.arg(id)::bigint
+  AND se.organization_id = sqlc.arg(organization_id)::bigint
+RETURNING s.*;
+
+-- name: AddTicketsToSale :one
+-- Sumar entradas a una venta que ya existe: viene con alguien mas. Las nuevas
+-- van al precio de hoy (added_cents) y las que ya tenia quedan como se
+-- vendieron. El handler ya lockeo la funcion de la venta.
+UPDATE sales s
+SET quantity = s.quantity + sqlc.arg(added)::integer,
+    amount_cents = s.amount_cents + sqlc.arg(added_cents)::bigint,
+    over_capacity = s.over_capacity OR sqlc.arg(over_capacity)::boolean
 FROM functions f
 JOIN seasons se ON se.id = f.season_id
 WHERE f.id = s.function_id

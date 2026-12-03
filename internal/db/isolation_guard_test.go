@@ -34,7 +34,7 @@ var sinOrganizacion = map[string]string{
 	"SlugExists":            "alta de cuenta",
 	// Hijas de una venta ya resuelta con GetSale/SalesByIDs (acotados): las
 	// entradas y los cobros no tienen dueño propio.
-	"CreateTicket":                "sale_id recien creado en la misma transaccion",
+	"CreateTicket":                "sale_id de CreateSale/AddTicketsToSale en la misma transaccion",
 	"ListTicketsBySale":           "sale_id de GetSale o de la pagina publica",
 	"VoidTicketsOfSale":           "sale_id de GetSale",
 	"CountTicketsBySaleAndStatus": "sale_id de GetSale",

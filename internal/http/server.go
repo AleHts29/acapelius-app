@@ -163,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 					seller.Post("/sales", s.handleCreateSale)
 					seller.Patch("/sales/{id}", s.handleUpdateSalePayment)
 					seller.Post("/sales/{id}/resend-email", s.handleResendEmail)
+					seller.Post("/sales/{id}/tickets", s.handleAddTickets)
 					seller.Post("/sales/bulk-payment", s.handleBulkPayment)
 					seller.Post("/sales/bulk-resend", s.handleBulkResend)
 					seller.Get("/sales/{id}/payments", s.handleListSalePayments)

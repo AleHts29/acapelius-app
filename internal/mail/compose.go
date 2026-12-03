@@ -46,6 +46,11 @@ type TicketEmailData struct {
 	// PreviousStartsAt, si viene, es que direccion paso la venta a otra
 	// funcion: el mail arranca avisando el cambio. Los QR son los mismos.
 	PreviousStartsAt *time.Time
+
+	// Added, si es mayor a cero, es que se le sumaron entradas a una compra
+	// que ya tenia: el mail arranca avisando y trae todas juntas. Las que ya
+	// tenia siguen siendo las mismas.
+	Added int
 }
 
 // ShortSaleCode es la referencia corta de la compra que ve el comprador: los
@@ -108,6 +113,12 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 		subject = "Cambio de fecha: " + strings.ToLower(subjectLead[:1]) + subjectLead[1:] +
 			fmt.Sprintf(" para %s — %s", eventName, formatStartsAt(data.StartsAt))
 	}
+	sumadas := ""
+	if data.Added > 0 {
+		sumadas = fmt.Sprintf("Te sumamos %d %s", data.Added, map[bool]string{true: "entrada", false: "entradas"}[data.Added == 1])
+		subject = sumadas + ": " + strings.ToLower(subjectLead[:1]) + subjectLead[1:] +
+			fmt.Sprintf(" para %s — %s", eventName, formatStartsAt(data.StartsAt))
+	}
 
 	// --- Version texto plano -------------------------------------------------
 	var textB strings.Builder
@@ -116,6 +127,9 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 		fmt.Fprintf(&textB, "Cambiamos la fecha de tu entrada. Antes era el %s; ahora es el %s.\n",
 			formatStartsAt(*data.PreviousStartsAt), formatStartsAt(data.StartsAt))
 		fmt.Fprintf(&textB, "Tus QR siguen siendo los mismos: no hace falta que hagas nada.\n\n")
+	}
+	if sumadas != "" {
+		fmt.Fprintf(&textB, "%s. Aca van las %d juntas: las que ya tenias siguen sirviendo.\n\n", sumadas, data.Quantity)
 	}
 	if data.IsComp {
 		fmt.Fprintf(&textB, "Tenes %d %s de cortesia para %s.\n", data.Quantity, plural, eventName)
@@ -161,6 +175,11 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 		fmt.Fprintf(&b, `<div style="border:2px solid %s;background:#fff4ec;border-radius:12px;padding:12px 14px;margin:0 0 18px;font-size:14px;line-height:1.45">`, brandBordo)
 		fmt.Fprintf(&b, `<strong style="color:%s">Cambiamos la fecha de tu entrada.</strong><br>Antes era el %s. Ahora es el <strong>%s</strong>. Tus QR siguen siendo los mismos: no hace falta que hagas nada.</div>`,
 			brandBordo, esc(formatStartsAt(*data.PreviousStartsAt)), esc(formatStartsAt(data.StartsAt)))
+	}
+	if sumadas != "" {
+		fmt.Fprintf(&b, `<div style="border:2px solid %s;background:#fff4ec;border-radius:12px;padding:12px 14px;margin:0 0 18px;font-size:14px;line-height:1.45">`, brandBordo)
+		fmt.Fprintf(&b, `<strong style="color:%s">%s.</strong><br>Acá van las %d juntas: las que ya tenías siguen sirviendo.</div>`,
+			brandBordo, esc(sumadas), data.Quantity)
 	}
 	fmt.Fprintf(&b, `<h1 style="margin:0 0 4px;font-size:22px">%s</h1>`, esc(eventName))
 	fmt.Fprintf(&b, `<p style="margin:0 0 12px;color:#666">%s · %s</p>`, esc(formatStartsAt(data.StartsAt)), esc(data.Venue))

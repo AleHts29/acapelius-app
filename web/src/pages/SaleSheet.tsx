@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ApiError, api, publicSaleURL, shortSaleURL, telefonoWhatsApp, whatsAppURL } from '../api/client'
-import type { PaymentMethod, SaleListItem, SalePayments } from '../api/client'
+import type { EmailStatus, PaymentMethod, Sale, SaleListItem, SalePayments } from '../api/client'
 import {
   dayLabel,
   daysAgo,
@@ -26,6 +26,7 @@ import { Row } from '../ui/Row'
 import { Modal } from '../ui/Modal'
 import { Sheet } from '../ui/Sheet'
 import { SaleStatus } from '../ui/Status'
+import { Stepper } from '../ui/Stepper'
 
 /** La clave del listado: el detalle la invalida cuando cambia algo. */
 export const salesQueryKey = ['sales'] as const
@@ -40,10 +41,16 @@ export function SaleSheet({
   sale: saleInicial,
   isAdmin,
   onClose,
+  sumarAlAbrir = false,
+  onSumadas,
 }: {
   sale: SaleListItem
   isAdmin: boolean
   onClose: () => void
+  /** Abrir directo en "Sumar entradas" (el atajo de Nueva venta). */
+  sumarAlAbrir?: boolean
+  /** Avisa que se le sumaron entradas. */
+  onSumadas?: () => void
 }) {
   const escritorio = useIsDesktop()
   const queryClient = useQueryClient()
@@ -61,6 +68,10 @@ export function SaleSheet({
   // Si dirección la pasó de función: cuándo y entre cuáles, para mirar si la
   // puerta de cada una ya tiene el cambio.
   const [movida, setMovida] = useState<Movida | null>(null)
+  // Viene con alguien más: sumarle entradas a esta misma venta.
+  const [sumando, setSumando] = useState(sumarAlAbrir)
+  // Cuántas se le sumaron con la ficha abierta: el WhatsApp lo cuenta.
+  const [sumadas, setSumadas] = useState(0)
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: salesQueryKey })
@@ -180,7 +191,7 @@ export function SaleSheet({
         address: sale.function_address,
         maps_url: sale.function_maps_url,
       },
-      { cantidad: sale.quantity, cortesia: sale.is_comp },
+      { cantidad: sale.quantity, cortesia: sale.is_comp, sumadas: sumadas || undefined },
     ),
     sale.buyer_phone,
   )
@@ -196,6 +207,8 @@ export function SaleSheet({
   }
 
   const viva = sale.voided_at === null
+  // A una función que ya pasó no se le suman entradas (el server tampoco).
+  const funcionPorVenir = new Date(sale.function_starts_at).getTime() >= Date.now() - 3 * 60 * 60 * 1000
   const cobrable = viva && !sale.is_comp
   const falta = sale.amount_cents - sale.paid_cents
   const debe = cobrable && falta > 0
@@ -289,7 +302,40 @@ export function SaleSheet({
         </section>
       )}
 
-      {editando ? (
+      {sumando ? (
+        <SumarEntradas
+          sale={sale}
+          isAdmin={isAdmin}
+          onCancel={() => setSumando(false)}
+          onDone={(s, n, emailStatus) => {
+            setSale((prev) => ({
+              ...prev,
+              quantity: s.quantity,
+              amount_cents: s.amount_cents,
+              paid_cents: s.paid_cents,
+              payment_status: s.payment_status,
+              payment_method: s.payment_method,
+              over_capacity: s.over_capacity,
+            }))
+            setSumando(false)
+            setSumadas((prev) => prev + n)
+            setError(null)
+            const mailAviso =
+              emailStatus === 'sent'
+                ? ' Le mandamos el mail con todas juntas.'
+                : emailStatus === 'preview'
+                  ? ' En la demo no se mandan mails.'
+                  : emailStatus === 'failed'
+                    ? ' El mail no salió: reenvialo con "Reenviar QR".'
+                    : ''
+            setNotice(
+              `${n === 1 ? 'Se sumó 1 entrada' : `Se sumaron ${n} entradas`}. Ahora tiene ${s.quantity}.` + mailAviso,
+            )
+            refresh()
+            onSumadas?.()
+          }}
+        />
+      ) : editando ? (
         <EditarVenta
           sale={sale}
           onCancel={() => setEditando(false)}
@@ -338,9 +384,23 @@ export function SaleSheet({
         <div>
           <Label>Más</Label>
           <div className="mini" style={{ marginTop: 7 }}>
+            {funcionPorVenir && !sumando && !editando && (
+              <Row
+                title="Sumar entradas"
+                sub="Viene con alguien más: mismo link, una entrada más"
+                onClick={() => {
+                  setNotice(null)
+                  setError(null)
+                  setSumando(true)
+                }}
+              />
+            )}
             <Row
-              title="Mandar por WhatsApp"
-              sub={conNumero ? `Al ${sale.buyer_phone}` : 'Sin teléfono: WhatsApp te pregunta a quién'}
+              title={sumadas > 0 ? 'Avisarle por WhatsApp' : 'Mandar por WhatsApp'}
+              sub={
+                (sumadas > 0 ? 'Con las que se sumaron · ' : '') +
+                (conNumero ? `Al ${sale.buyer_phone}` : 'Sin teléfono: WhatsApp te pregunta a quién')
+              }
               onClick={() => window.open(whatsapp, '_blank', 'noopener,noreferrer')}
             />
             <Row title="Copiar link de la entrada" onClick={() => void copyLink()} />
@@ -622,6 +682,146 @@ function EditarVenta({
         ) : (
           <Button go type="submit" disabled={guardar.isPending}>
             {guardar.isPending ? 'Guardando…' : 'Guardar'}
+          </Button>
+        )}
+      </div>
+    </form>
+  )
+}
+
+/**
+ * Viene con alguien más: sumarle entradas a la misma venta en vez de hacerle
+ * otra. Sigue con un solo link y un solo mail (le llega de nuevo, con todas).
+ * Las nuevas van al precio de hoy; lo cobrado no cambia, así que si estaba
+ * paga queda debiendo las nuevas. La corista gasta su cupo, como al vender.
+ */
+function SumarEntradas({
+  sale,
+  isAdmin,
+  onCancel,
+  onDone,
+}: {
+  sale: SaleListItem
+  isAdmin: boolean
+  onCancel: () => void
+  onDone: (sale: Sale, sumadas: number, emailStatus: EmailStatus) => void
+}) {
+  const queryClient = useQueryClient()
+  const { seasonId } = useSeason()
+  const [cantidad, setCantidad] = useState(1)
+  const [error, setError] = useState<string | null>(null)
+  const [sinLugar, setSinLugar] = useState(false)
+
+  const functions = useQuery({
+    queryKey: ['functions', seasonId],
+    queryFn: () => api.listFunctions(seasonId),
+    enabled: seasonId !== undefined,
+  })
+  const fn = functions.data?.functions.find((f) => f.id === sale.function_id)
+  const usaCupo = !isAdmin && !sale.is_comp
+  const myAllocations = useQuery({
+    queryKey: ['my-allocations'],
+    queryFn: () => api.myAllocations(),
+    enabled: usaCupo,
+  })
+  const cupo = myAllocations.data?.allocations.find((a) => a.function_id === sale.function_id)
+
+  // El tope: lo que queda en la función y, para la corista, en su cupo.
+  // Sobre cupo no tiene tope de la función: lo decide dirección.
+  const libres = fn ? Math.max(fn.capacity - fn.sold, 0) : undefined
+  const restoCupo = usaCupo && myAllocations.data ? (cupo?.remaining ?? 0) : undefined
+  const tope = sinLugar ? 50 : restoCupo !== undefined && libres !== undefined ? Math.min(restoCupo, libres) : (restoCupo ?? libres)
+  const sinCupo = usaCupo && restoCupo === 0
+
+  const precio = sale.is_comp ? 0 : fn?.price_cents
+  const queda = sale.quantity + cantidad
+  const total = precio === undefined ? undefined : sale.amount_cents + precio * cantidad
+
+  const sumar = useMutation({
+    meta: { exito: false },
+    mutationFn: (sobreCupo: boolean) => api.addTickets(sale.id, cantidad, sobreCupo),
+    onSuccess: ({ sale: s, email_status }) => {
+      // El cupo y lo vendido de la función cambiaron.
+      void queryClient.invalidateQueries({ queryKey: ['my-allocations'] })
+      void queryClient.invalidateQueries({ queryKey: ['functions'] })
+      onDone(s, cantidad, email_status)
+    },
+    onError: (err) => {
+      if (isAdmin && err instanceof ApiError && err.code === 'no_capacity') setSinLugar(true)
+      setError(err instanceof ApiError ? err.message : 'No se pudieron sumar las entradas.')
+    },
+  })
+
+  const filas: Array<[string, ReactNode]> = [
+    ['Ya tiene', `${sale.quantity} ${sale.quantity === 1 ? 'entrada' : 'entradas'}`],
+    ['Suma', sale.is_comp ? `${cantidad} de cortesía` : precio === undefined ? '…' : `${cantidad} × ${formatMoney(precio)}`],
+    ['Queda en', `${queda} entradas${sale.is_comp || total === undefined ? '' : ` · ${formatMoney(total)}`}`],
+    ...(sale.is_comp || total === undefined
+      ? []
+      : ([
+          ['Ya cobró', formatMoney(sale.paid_cents)],
+          ['Va a faltar cobrar', formatMoney(Math.max(total - sale.paid_cents, 0))],
+        ] as Array<[string, ReactNode]>)),
+  ]
+
+  return (
+    <form
+      className="mini"
+      style={{ padding: 'var(--s3)', display: 'flex', flexDirection: 'column', gap: 'var(--s2)' }}
+      onSubmit={(e) => {
+        e.preventDefault()
+        setError(null)
+        sumar.mutate(sinLugar)
+      }}
+    >
+      <Label>Sumar entradas</Label>
+      {error && (
+        <p className="st st--bad" role="alert" style={{ margin: 0, whiteSpace: 'normal' }}>
+          {error}
+        </p>
+      )}
+      {sinCupo ? (
+        <span className="rs" style={{ whiteSpace: 'normal' }}>
+          Llegaste a tu cupo para esta función. Si necesitás más, pedile a dirección.
+        </span>
+      ) : (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--s3)' }}>
+            <span className="field__label">¿Cuántas más?</span>
+            <Stepper
+              value={cantidad}
+              onChange={setCantidad}
+              min={1}
+              max={tope}
+              maxReason={
+                restoCupo !== undefined && restoCupo <= (libres ?? Infinity)
+                  ? 'Llegaste a tu cupo. Si necesitás más, pedile a dirección.'
+                  : 'No queda más lugar en la función.'
+              }
+            />
+          </div>
+          <DataList rows={filas} />
+          <span className="rs" style={{ whiteSpace: 'normal' }}>
+            {sale.is_comp ? '' : 'Al precio de hoy: las que ya tenía no cambian. '}
+            Le sirve el mismo link, y le llega el mail con todas juntas.
+            {usaCupo && restoCupo !== undefined && ` Te quedan ${restoCupo} de tu cupo para esta función.`}
+          </span>
+        </>
+      )}
+      {sinLugar && (
+        <span className="rs" style={{ whiteSpace: 'normal' }}>
+          La función está llena: si igual tienen que entrar, sumalas sobre cupo.
+        </span>
+      )}
+      <div style={{ display: 'flex', gap: 'var(--s1)', flexWrap: 'wrap' }}>
+        <Button type="button" onClick={onCancel}>
+          Cancelar
+        </Button>
+        {!sinCupo && (
+          <Button go type="submit" disabled={sumar.isPending}>
+            {sumar.isPending
+              ? 'Sumando…'
+              : `${sinLugar ? 'Sumar sobre cupo' : 'Sumar'} ${cantidad} ${cantidad === 1 ? 'entrada' : 'entradas'}`}
           </Button>
         )}
       </div>

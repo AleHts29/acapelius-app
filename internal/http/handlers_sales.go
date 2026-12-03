@@ -142,36 +142,7 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 	// de la misma transaccion con la funcion lockeada: dos ventas
 	// concurrentes de la misma corista no pueden superar su cupo.
 	if !req.IsComp && user.Role != domain.RoleAdmin {
-		allocation, err := q.GetAllocationQty(ctx, sqlcgen.GetAllocationQtyParams{
-			OrganizationID: s.org(ctx),
-			UserID:         user.ID,
-			FunctionID:     req.FunctionID,
-		})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				httpx.Error(w, http.StatusConflict, httpx.CodeNoAllocation,
-					"No tenés cupo asignado para esta función. Pedile a dirección que te asigne entradas.")
-				return
-			}
-			httpx.Internal(w, r, err)
-			return
-		}
-		sold, err := q.SoldBySellerInFunction(ctx, sqlcgen.SoldBySellerInFunctionParams{
-			OrganizationID: s.org(ctx),
-			SellerID:       user.ID,
-			FunctionID:     req.FunctionID,
-		})
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if sold+int64(req.Quantity) > int64(allocation) {
-			remaining := int64(allocation) - sold
-			if remaining < 0 {
-				remaining = 0
-			}
-			httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded,
-				fmt.Sprintf("Llegaste a tu cupo: te quedan %d de %d asignadas. Si necesitás más, pedile a Eli.", remaining, allocation))
+		if !s.checkAllocation(w, r, q, user.ID, req.FunctionID, req.Quantity) {
 			return
 		}
 	}
@@ -228,15 +199,209 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// checkAllocation valida el cupo personal de una corista (C8) para sumar
+// quantity entradas en la funcion. Corre dentro de la transaccion con la
+// funcion lockeada. Si no entra, ya respondio y devuelve false.
+func (s *Server) checkAllocation(w http.ResponseWriter, r *http.Request, q *sqlcgen.Queries, userID, functionID int64, quantity int32) bool {
+	ctx := r.Context()
+	allocation, err := q.GetAllocationQty(ctx, sqlcgen.GetAllocationQtyParams{
+		OrganizationID: s.org(ctx),
+		UserID:         userID,
+		FunctionID:     functionID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.Error(w, http.StatusConflict, httpx.CodeNoAllocation,
+				"No tenés cupo asignado para esta función. Pedile a dirección que te asigne entradas.")
+			return false
+		}
+		httpx.Internal(w, r, err)
+		return false
+	}
+	sold, err := q.SoldBySellerInFunction(ctx, sqlcgen.SoldBySellerInFunctionParams{
+		OrganizationID: s.org(ctx),
+		SellerID:       userID,
+		FunctionID:     functionID,
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return false
+	}
+	if sold+int64(quantity) > int64(allocation) {
+		remaining := int64(allocation) - sold
+		if remaining < 0 {
+			remaining = 0
+		}
+		httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded,
+			fmt.Sprintf("Llegaste a tu cupo: te quedan %d de %d asignadas. Si necesitás más, pedile a Eli.", remaining, allocation))
+		return false
+	}
+	return true
+}
+
+type addTicketsRequest struct {
+	Quantity int32 `json:"quantity"`
+	// OverCapacity: sumar con la funcion agotada. Solo direccion, como al
+	// vender.
+	OverCapacity bool `json:"over_capacity"`
+}
+
+// handleAddTickets: POST /api/sales/{id}/tickets — la persona viene con
+// alguien mas. Se le suman entradas a la misma venta en vez de hacerle otra:
+// sigue con un solo link, un solo mail y una sola cuenta de lo que debe. Las
+// nuevas van al precio de hoy y con los mismos controles que una venta (cupo
+// de la funcion y, para la corista, su cupo personal). Lo cobrado no se toca:
+// si estaba paga, pasa a deber lo de las nuevas. La corista suma solo a sus
+// ventas; direccion, a cualquiera.
+func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
+	var req addTicketsRequest
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	if req.Quantity <= 0 {
+		mapDomainError(w, domain.ErrQuantityInvalid)
+		return
+	}
+
+	sale, ok := s.loadOwnedSale(w, r)
+	if !ok {
+		return
+	}
+	user := auth.MustUserFrom(r.Context())
+	if req.OverCapacity && user.Role != domain.RoleAdmin {
+		httpx.Error(w, http.StatusForbidden, httpx.CodeForbidden, "Vender sobre cupo es de la direccion.")
+		return
+	}
+
+	ctx := r.Context()
+	org := s.org(ctx)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := s.queries.WithTx(tx)
+
+	// El lock de la funcion serializa con las ventas y con otras sumas; la
+	// venta se vuelve a leer adentro por si la anularon o la movieron recien.
+	function, err := q.GetFunctionForUpdate(ctx, sqlcgen.GetFunctionForUpdateParams{ID: sale.FunctionID, OrganizationID: org})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if sale, err = q.GetSale(ctx, sqlcgen.GetSaleParams{ID: sale.ID, OrganizationID: org}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if sale.VoidedAt != nil {
+		mapDomainError(w, domain.ErrSaleVoided)
+		return
+	}
+	if sale.FunctionID != function.ID {
+		httpx.Error(w, http.StatusConflict, httpx.CodeConflict, "La venta cambió de función recién: volvé a abrirla.")
+		return
+	}
+	if function.StartsAt.Before(time.Now().Add(-3 * time.Hour)) {
+		httpx.Error(w, http.StatusConflict, httpx.CodeConflict, "Esa función ya pasó: no se le pueden sumar entradas.")
+		return
+	}
+
+	active, err := q.CountActiveTickets(ctx, sqlcgen.CountActiveTicketsParams{FunctionID: function.ID, OrganizationID: org})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	entra := domain.FitsCapacity(function.Capacity, active, req.Quantity)
+	if req.OverCapacity && entra {
+		httpx.Error(w, http.StatusConflict, httpx.CodeConflict,
+			"Todavía hay cupo: sumalas normal, sin sobre cupo.")
+		return
+	}
+	if !entra && !req.OverCapacity {
+		remaining := int64(function.Capacity) - active
+		if remaining < 0 {
+			remaining = 0
+		}
+		httpx.Error(w, http.StatusConflict, httpx.CodeNoCapacity,
+			fmt.Sprintf("No queda cupo suficiente: quedan %d entradas.", remaining))
+		return
+	}
+
+	// La corista gasta su cupo, como al vender. Direccion suma sin cupo
+	// personal, tambien a la venta de una corista.
+	if !sale.IsComp && user.Role != domain.RoleAdmin {
+		if !s.checkAllocation(w, r, q, user.ID, function.ID, req.Quantity) {
+			return
+		}
+	}
+
+	if _, err := q.AddTicketsToSale(ctx, sqlcgen.AddTicketsToSaleParams{
+		Added:          req.Quantity,
+		AddedCents:     domain.SaleAmount(function.PriceCents, req.Quantity, sale.IsComp),
+		OverCapacity:   req.OverCapacity,
+		ID:             sale.ID,
+		OrganizationID: org,
+	}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	for range req.Quantity {
+		if _, err := q.CreateTicket(ctx, sqlcgen.CreateTicketParams{
+			SaleID: sale.ID,
+			Code:   ulid.Make().String(),
+		}); err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+	}
+	// Si estaba paga, ahora debe lo de las nuevas.
+	updated, err := q.RecalcSalePayment(ctx, sale.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	tickets, err := q.ListTicketsBySale(ctx, sale.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
+	// El mail va despues del commit, con todas las entradas juntas.
+	emailStatus := emailStatusNone
+	if updated.BuyerEmail != nil {
+		emailStatus = s.sendTicketEmailAviso(ctx, updated, function, tickets, emailAviso{Added: int(req.Quantity)})
+	}
+	httpx.JSON(w, http.StatusOK, saleResponse{
+		Sale:        updated,
+		Tickets:     tickets,
+		PublicURL:   s.publicSaleURL(updated.Code),
+		EmailStatus: emailStatus,
+	})
+}
+
 // sendTicketEmail compone y manda el email de la entrada, y registra el
 // resultado en email_sends. Nunca devuelve error: reporta el estado.
 func (s *Server) sendTicketEmail(ctx context.Context, sale sqlcgen.Sale, function sqlcgen.Function, tickets []sqlcgen.Ticket) string {
-	return s.sendTicketEmailCambio(ctx, sale, function, tickets, nil)
+	return s.sendTicketEmailAviso(ctx, sale, function, tickets, emailAviso{})
 }
 
-// sendTicketEmailCambio es sendTicketEmail con el aviso de cambio de funcion:
-// previous es la fecha que tenia antes. Los QR no cambian.
-func (s *Server) sendTicketEmailCambio(ctx context.Context, sale sqlcgen.Sale, function sqlcgen.Function, tickets []sqlcgen.Ticket, previous *time.Time) string {
+// emailAviso es lo que cambio en una compra que ya tenia mail, para que el
+// nuevo arranque avisandolo.
+type emailAviso struct {
+	// Previous: la fecha que tenia antes de pasarla a otra funcion.
+	Previous *time.Time
+	// Added: cuantas entradas se le sumaron.
+	Added int
+}
+
+// sendTicketEmailAviso es sendTicketEmail con un aviso arriba (cambio de
+// funcion o entradas sumadas). Los QR que ya tenia no cambian.
+func (s *Server) sendTicketEmailAviso(ctx context.Context, sale sqlcgen.Sale, function sqlcgen.Function, tickets []sqlcgen.Ticket, aviso emailAviso) string {
 	codes := make([]string, 0, len(tickets))
 	for _, t := range tickets {
 		if t.Status != string(domain.TicketVoid) {
@@ -271,7 +436,8 @@ func (s *Server) sendTicketEmailCambio(ctx context.Context, sale sqlcgen.Sale, f
 		PaymentMethod:    method,
 		SellerName:       sellerName,
 		BuyerPhone:       phone,
-		PreviousStartsAt: previous,
+		PreviousStartsAt: aviso.Previous,
+		Added:            aviso.Added,
 		Address:          deref(function.Address),
 		MapsURL:          deref(function.MapsUrl),
 		BuyerName:        sale.BuyerName,
@@ -1108,7 +1274,7 @@ func (s *Server) handleUpdateSaleDetails(w http.ResponseWriter, r *http.Request)
 			antes := oldFunction.StartsAt
 			previous = &antes
 		}
-		status = s.sendTicketEmailCambio(ctx, updated, function, tickets, previous)
+		status = s.sendTicketEmailAviso(ctx, updated, function, tickets, emailAviso{Previous: previous})
 	}
 	httpx.JSON(w, http.StatusOK, updateSaleDetailsResponse{Sale: updated, EmailStatus: status, ChangedAt: changedAt})
 }

@@ -241,3 +241,25 @@ func TestComposeUbicacion(t *testing.T) {
 		t.Fatal("sin link no se muestra Como llegar")
 	}
 }
+
+func TestComposeEntradasSumadas(t *testing.T) {
+	t.Parallel()
+
+	data := sampleData()
+	data.Added = 1
+
+	msg, err := mail.ComposeTicketEmail(data, fakePNG)
+	if err != nil {
+		t.Fatalf("ComposeTicketEmail: %v", err)
+	}
+	if !strings.HasPrefix(msg.Subject, "Te sumamos 1 entrada: tus 3 entradas") {
+		t.Fatalf("asunto: %q", msg.Subject)
+	}
+	for _, body := range []string{msg.HTML, msg.Text} {
+		for _, want := range []string{"Te sumamos 1 entrada", "las 3 juntas", "siguen sirviendo"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("falta %q:\n%s", want, body)
+			}
+		}
+	}
+}

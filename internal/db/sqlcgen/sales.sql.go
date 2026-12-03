@@ -10,6 +10,62 @@ import (
 	"time"
 )
 
+const addTicketsToSale = `-- name: AddTicketsToSale :one
+UPDATE sales s
+SET quantity = s.quantity + $1::integer,
+    amount_cents = s.amount_cents + $2::bigint,
+    over_capacity = s.over_capacity OR $3::boolean
+FROM functions f
+JOIN seasons se ON se.id = f.season_id
+WHERE f.id = s.function_id
+  AND s.id = $4::bigint
+  AND se.organization_id = $5::bigint
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+`
+
+type AddTicketsToSaleParams struct {
+	Added          int32 `json:"added"`
+	AddedCents     int64 `json:"added_cents"`
+	OverCapacity   bool  `json:"over_capacity"`
+	ID             int64 `json:"id"`
+	OrganizationID int64 `json:"organization_id"`
+}
+
+// Sumar entradas a una venta que ya existe: viene con alguien mas. Las nuevas
+// van al precio de hoy (added_cents) y las que ya tenia quedan como se
+// vendieron. El handler ya lockeo la funcion de la venta.
+func (q *Queries) AddTicketsToSale(ctx context.Context, arg AddTicketsToSaleParams) (Sale, error) {
+	row := q.db.QueryRow(ctx, addTicketsToSale,
+		arg.Added,
+		arg.AddedCents,
+		arg.OverCapacity,
+		arg.ID,
+		arg.OrganizationID,
+	)
+	var i Sale
+	err := row.Scan(
+		&i.ID,
+		&i.FunctionID,
+		&i.SellerID,
+		&i.Code,
+		&i.BuyerName,
+		&i.BuyerEmail,
+		&i.BuyerPhone,
+		&i.Quantity,
+		&i.AmountCents,
+		&i.PaymentStatus,
+		&i.PaymentMethod,
+		&i.IsComp,
+		&i.Notes,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.PaidCents,
+		&i.OverCapacity,
+		&i.DirectToBox,
+	)
+	return i, err
+}
+
 const countActiveTickets = `-- name: CountActiveTickets :one
 SELECT count(*) FROM tickets t
 JOIN sales s ON t.sale_id = s.id
@@ -204,8 +260,8 @@ type CreateTicketParams struct {
 	Code   string `json:"code"`
 }
 
-// Se llama justo despues de CreateSale, con un sale_id recien creado por la
-// misma transaccion: la venta ya fue verificada.
+// Se llama justo despues de CreateSale o AddTicketsToSale, con el sale_id que
+// devolvio esa misma transaccion: la venta ya fue verificada.
 func (q *Queries) CreateTicket(ctx context.Context, arg CreateTicketParams) (Ticket, error) {
 	row := q.db.QueryRow(ctx, createTicket, arg.SaleID, arg.Code)
 	var i Ticket

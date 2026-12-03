@@ -723,6 +723,14 @@ export const api = {
   resendSaleEmail: (id: number) =>
     request<{ email_status: EmailStatus }>('POST', `/sales/${id}/resend-email`),
   voidSale: (id: number) => request<{ sale: Sale }>('POST', `/sales/${id}/void`),
+  /** Viene con alguien más: le suma entradas a la misma venta (mismo link).
+   *  Las nuevas van al precio de hoy; si estaba paga, queda debiendo esas. */
+  addTickets: (id: number, quantity: number, overCapacity = false) =>
+    request<{ sale: Sale; tickets: Ticket[]; public_url: string; email_status: EmailStatus }>(
+      'POST',
+      `/sales/${id}/tickets`,
+      { quantity, over_capacity: overCapacity || undefined },
+    ),
   /** Sólo dirección: corregir a nombre de quién está o pasarla a otra función.
    *  `email_status` vacío = no hacía falta mandar el mail. */
   updateSaleDetails: (id: number, data: SaleDetailsInput) =>

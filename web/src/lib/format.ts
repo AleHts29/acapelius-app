@@ -234,7 +234,7 @@ export function mensajeEntradas(
   comprador: string,
   url: string,
   fn?: FuncionMensaje,
-  opts: { cantidad?: number; cortesia?: boolean } = {},
+  opts: { cantidad?: number; cortesia?: boolean; sumadas?: number } = {},
 ): string {
   const nombre = comprador.trim().split(/\s+/)[0] ?? ''
   const saludo = nombre ? `Hola ${nombre}!` : 'Hola!'
@@ -243,7 +243,12 @@ export function mensajeEntradas(
   const cortesia = opts.cortesia ? ' de cortesía' : ''
   const verbo = opts.cantidad === 1 ? 'Acá está' : 'Acá están'
 
-  const lineas = [saludo, '', `🎫 ${verbo} ${cuantas}${cortesia} para *Acapelius*`]
+  // Si se le sumaron entradas a lo que ya tenía, el mensaje empieza por ahí:
+  // el de antes decía otra cantidad.
+  const encabezado = opts.sumadas
+    ? `🎫 Te sumamos ${opts.sumadas} ${opts.sumadas === 1 ? 'entrada' : 'entradas'}: ahora tenés ${cuantas}${cortesia} para *Acapelius*`
+    : `🎫 ${verbo} ${cuantas}${cortesia} para *Acapelius*`
+  const lineas = [saludo, '', encabezado]
   if (fn) {
     lineas.push('', `📅 ${weekdayLong(fn.starts_at)} ${dayAndMonth(fn.starts_at)} a las ${functionTime(fn.starts_at)} en ${fn.venue}`)
     const donde = [
