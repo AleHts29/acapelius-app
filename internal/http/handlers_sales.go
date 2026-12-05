@@ -32,6 +32,9 @@ type createSaleRequest struct {
 	Notes      string `json:"notes"`
 	// OverCapacity: vender con la funcion agotada (C21). Solo direccion.
 	OverCapacity bool `json:"over_capacity"`
+	// Discounted: cuantas de Quantity van con 50%. La corista usa las que le
+	// dio direccion; direccion vende las que quiera.
+	Discounted int32 `json:"discounted"`
 }
 
 // Estados de envio de email que reporta la API al crear/reenviar.
@@ -90,6 +93,10 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if err := domain.ValidateDiscounted(req.Quantity, req.Discounted, req.IsComp); err != nil {
+		mapDomainError(w, err)
+		return
+	}
 
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
@@ -142,7 +149,7 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 	// de la misma transaccion con la funcion lockeada: dos ventas
 	// concurrentes de la misma corista no pueden superar su cupo.
 	if !req.IsComp && user.Role != domain.RoleAdmin {
-		if !s.checkAllocation(w, r, q, user.ID, req.FunctionID, req.Quantity) {
+		if !s.checkAllocation(w, r, q, user.ID, req.FunctionID, req.Quantity-req.Discounted, req.Discounted) {
 			return
 		}
 	}
@@ -156,27 +163,21 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		BuyerEmail:     optionalText(req.BuyerEmail),
 		BuyerPhone:     optionalText(req.BuyerPhone),
 		Quantity:       req.Quantity,
-		AmountCents:    domain.SaleAmount(function.PriceCents, req.Quantity, req.IsComp),
+		AmountCents:    domain.SaleAmount(function.PriceCents, req.Quantity, req.Discounted, req.IsComp),
 		IsComp:         req.IsComp,
 		Notes:          optionalText(req.Notes),
 		OverCapacity:   req.OverCapacity,
+		DiscountedQty:  req.Discounted,
 	})
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
 
-	tickets := make([]sqlcgen.Ticket, 0, req.Quantity)
-	for range req.Quantity {
-		ticket, err := q.CreateTicket(ctx, sqlcgen.CreateTicketParams{
-			SaleID: sale.ID,
-			Code:   ulid.Make().String(),
-		})
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		tickets = append(tickets, ticket)
+	tickets, err := createTickets(ctx, q, sale.ID, req.Quantity, req.Discounted)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -199,10 +200,30 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// createTickets crea las entradas de una venta: primero las comunes y al final
+// las discounted con 50%, asi la entrada del chico queda ultima.
+func createTickets(ctx context.Context, q *sqlcgen.Queries, saleID int64, quantity, discounted int32) ([]sqlcgen.Ticket, error) {
+	tickets := make([]sqlcgen.Ticket, 0, quantity)
+	for i := range quantity {
+		ticket, err := q.CreateTicket(ctx, sqlcgen.CreateTicketParams{
+			SaleID:     saleID,
+			Code:       ulid.Make().String(),
+			Discounted: i >= quantity-discounted,
+		})
+		if err != nil {
+			return nil, err
+		}
+		tickets = append(tickets, ticket)
+	}
+	return tickets, nil
+}
+
 // checkAllocation valida el cupo personal de una corista (C8) para sumar
-// quantity entradas en la funcion. Corre dentro de la transaccion con la
-// funcion lockeada. Si no entra, ya respondio y devuelve false.
-func (s *Server) checkAllocation(w http.ResponseWriter, r *http.Request, q *sqlcgen.Queries, userID, functionID int64, quantity int32) bool {
+// regular entradas comunes y discounted con 50% en la funcion. Cada tipo
+// gasta su propio cupo: las de 50% son solo las que le dio direccion. Corre
+// dentro de la transaccion con la funcion lockeada. Si no entra, ya respondio
+// y devuelve false.
+func (s *Server) checkAllocation(w http.ResponseWriter, r *http.Request, q *sqlcgen.Queries, userID, functionID int64, regular, discounted int32) bool {
 	ctx := r.Context()
 	allocation, err := q.GetAllocationQty(ctx, sqlcgen.GetAllocationQtyParams{
 		OrganizationID: s.org(ctx),
@@ -227,13 +248,19 @@ func (s *Server) checkAllocation(w http.ResponseWriter, r *http.Request, q *sqlc
 		httpx.Internal(w, r, err)
 		return false
 	}
-	if sold+int64(quantity) > int64(allocation) {
-		remaining := int64(allocation) - sold
-		if remaining < 0 {
-			remaining = 0
-		}
+	if sold.Regular+int64(regular) > int64(allocation.Quantity) {
+		remaining := max(int64(allocation.Quantity)-sold.Regular, 0)
 		httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded,
-			fmt.Sprintf("Llegaste a tu cupo: te quedan %d de %d asignadas. Si necesitás más, pedile a Eli.", remaining, allocation))
+			fmt.Sprintf("Llegaste a tu cupo: te quedan %d de %d asignadas. Si necesitás más, pedile a Eli.", remaining, allocation.Quantity))
+		return false
+	}
+	if sold.Discounted+int64(discounted) > int64(allocation.Discounted) {
+		remaining := max(int64(allocation.Discounted)-sold.Discounted, 0)
+		msg := "No tenés entradas con 50% para esta función: te las da dirección."
+		if allocation.Discounted > 0 {
+			msg = fmt.Sprintf("Te quedan %d con 50%% de las %d que te dio dirección.", remaining, allocation.Discounted)
+		}
+		httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded, msg)
 		return false
 	}
 	return true
@@ -244,6 +271,8 @@ type addTicketsRequest struct {
 	// OverCapacity: sumar con la funcion agotada. Solo direccion, como al
 	// vender.
 	OverCapacity bool `json:"over_capacity"`
+	// Discounted: cuantas de las que se suman van con 50%, como al vender.
+	Discounted int32 `json:"discounted"`
 }
 
 // handleAddTickets: POST /api/sales/{id}/tickets — la persona viene con
@@ -265,6 +294,10 @@ func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
 
 	sale, ok := s.loadOwnedSale(w, r)
 	if !ok {
+		return
+	}
+	if err := domain.ValidateDiscounted(req.Quantity, req.Discounted, sale.IsComp); err != nil {
+		mapDomainError(w, err)
 		return
 	}
 	user := auth.MustUserFrom(r.Context())
@@ -331,29 +364,25 @@ func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
 	// La corista gasta su cupo, como al vender. Direccion suma sin cupo
 	// personal, tambien a la venta de una corista.
 	if !sale.IsComp && user.Role != domain.RoleAdmin {
-		if !s.checkAllocation(w, r, q, user.ID, function.ID, req.Quantity) {
+		if !s.checkAllocation(w, r, q, user.ID, function.ID, req.Quantity-req.Discounted, req.Discounted) {
 			return
 		}
 	}
 
 	if _, err := q.AddTicketsToSale(ctx, sqlcgen.AddTicketsToSaleParams{
-		Added:          req.Quantity,
-		AddedCents:     domain.SaleAmount(function.PriceCents, req.Quantity, sale.IsComp),
-		OverCapacity:   req.OverCapacity,
-		ID:             sale.ID,
-		OrganizationID: org,
+		Added:           req.Quantity,
+		AddedDiscounted: req.Discounted,
+		AddedCents:      domain.SaleAmount(function.PriceCents, req.Quantity, req.Discounted, sale.IsComp),
+		OverCapacity:    req.OverCapacity,
+		ID:              sale.ID,
+		OrganizationID:  org,
 	}); err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	for range req.Quantity {
-		if _, err := q.CreateTicket(ctx, sqlcgen.CreateTicketParams{
-			SaleID: sale.ID,
-			Code:   ulid.Make().String(),
-		}); err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
+	if _, err := createTickets(ctx, q, sale.ID, req.Quantity, req.Discounted); err != nil {
+		httpx.Internal(w, r, err)
+		return
 	}
 	// Si estaba paga, ahora debe lo de las nuevas.
 	updated, err := q.RecalcSalePayment(ctx, sale.ID)
@@ -403,9 +432,11 @@ type emailAviso struct {
 // funcion o entradas sumadas). Los QR que ya tenia no cambian.
 func (s *Server) sendTicketEmailAviso(ctx context.Context, sale sqlcgen.Sale, function sqlcgen.Function, tickets []sqlcgen.Ticket, aviso emailAviso) string {
 	codes := make([]string, 0, len(tickets))
+	discounted := make([]bool, 0, len(tickets))
 	for _, t := range tickets {
 		if t.Status != string(domain.TicketVoid) {
 			codes = append(codes, t.Code)
+			discounted = append(discounted, t.Discounted)
 		}
 	}
 
@@ -449,6 +480,7 @@ func (s *Server) sendTicketEmailAviso(ctx context.Context, sale sqlcgen.Sale, fu
 		IsComp:           sale.IsComp,
 		PublicURL:        s.publicSaleURL(sale.Code),
 		TicketCodes:      codes,
+		TicketDiscounted: discounted,
 		BaseURL:          s.cfg.BaseURL,
 	}, s.signer.PNG)
 

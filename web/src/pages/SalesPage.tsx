@@ -6,7 +6,7 @@ import { api } from '../api/client'
 import type { SaleListItem, SaleStatusFilter, ShowFunction } from '../api/client'
 import { useSession } from '../auth/session'
 import { RepartirModal } from '../components/RepartirModal'
-import { calendarDaysUntil, dayAndMonthShort, dayLabel, formatMoney, functionTime } from '../lib/format'
+import { calendarDaysUntil, cuantasEntradas, dayAndMonthShort, dayLabel, formatMoney, functionTime } from '../lib/format'
 import { useIsDesktop } from '../lib/viewport'
 import { useSeason } from '../season/SeasonProvider'
 import { Button, Search, Seg } from '../ui/Button'
@@ -472,7 +472,7 @@ export function SalesPage() {
           visibles.map((sale) => {
             const anulada = sale.voided_at !== null
             const monto = sale.is_comp ? '—' : formatMoney(sale.amount_cents).replace('$', '').trim()
-            const cuantas = `${sale.quantity} ${sale.quantity === 1 ? 'entrada' : 'entradas'}`
+            const cuantas = cuantasEntradas(sale.quantity, sale.discounted_qty)
             const sub = anulada
               ? `anulada el ${dayAndMonthShort(sale.voided_at!)}`
               : [

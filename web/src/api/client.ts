@@ -225,6 +225,8 @@ export interface Sale {
   buyer_email: string | null
   buyer_phone: string | null
   quantity: number
+  /** Cuántas de las entradas van con 50%. El monto ya las tiene en cuenta. */
+  discounted_qty?: number
   amount_cents: number
   /** Lo ya cobrado. La diferencia con amount_cents es lo que se debe. */
   paid_cents: number
@@ -243,6 +245,8 @@ export interface Ticket {
   sale_id: number
   code: string
   status: TicketStatus
+  /** Entrada con 50%. */
+  discounted?: boolean
   created_at: string
 }
 
@@ -263,6 +267,8 @@ export interface SaleListItem {
   buyer_email: string | null
   buyer_phone: string | null
   quantity: number
+  /** Cuántas de las entradas van con 50%. El monto ya las tiene en cuenta. */
+  discounted_qty?: number
   amount_cents: number
   /** Lo ya cobrado. La diferencia con amount_cents es lo que se debe. */
   paid_cents: number
@@ -328,6 +334,8 @@ export interface NewSaleInput {
   buyer_email?: string
   buyer_phone?: string
   quantity: number
+  /** Cuántas de quantity van con 50%: la corista, las que le dio dirección. */
+  discounted?: number
   is_comp?: boolean
   /** Con la función agotada, sólo dirección (C21). */
   over_capacity?: boolean
@@ -338,6 +346,7 @@ export interface PublicTicket {
   code: string
   payload: string
   status: TicketStatus
+  discounted?: boolean
 }
 
 export interface PublicSale {
@@ -359,6 +368,8 @@ export interface DoorTicket {
   buyer_name: string
   seller_name: string
   is_comp: boolean
+  /** Entrada con 50%: la puerta lo muestra. */
+  discounted?: boolean
 }
 
 export interface DoorCheckin {
@@ -410,6 +421,8 @@ export interface CheckinResponse {
   seller_name?: string
   checked_in_at?: string
   by_name?: string
+  /** Entrada con 50%. */
+  discounted?: boolean
   /** wrong_function: a qué función va esa entrada. */
   function_name?: string | null
   function_starts_at?: string
@@ -424,6 +437,7 @@ export interface PublicSingleTicket {
   voided: boolean
   ticket_index: number
   sale_quantity: number
+  discounted?: boolean
   payload?: string
   function: { name: string | null; venue: string; starts_at: string }
 }
@@ -437,14 +451,22 @@ export interface MyAllocation {
   assigned: number
   sold: number
   remaining: number
+  /** Entradas con 50% que le dio dirección, aparte del cupo. */
+  discounted: number
+  discounted_sold: number
+  discounted_remaining: number
 }
 
 /** Fila del tablero de asignacion de una funcion (C8, admin). */
 export interface AllocationBoardRow {
   user_id: number
   seller_name: string
+  /** Cupo común y lo vendido de ese cupo. */
   assigned: number
   sold: number
+  /** Entradas con 50% que le dio dirección, aparte del cupo, y las que usó. */
+  discounted: number
+  discounted_sold: number
 }
 
 /** Un rol que puede recibir entradas en el reparto (C22): 'seller', 'admin' o 'custom:<id>'. */
@@ -725,11 +747,11 @@ export const api = {
   voidSale: (id: number) => request<{ sale: Sale }>('POST', `/sales/${id}/void`),
   /** Viene con alguien más: le suma entradas a la misma venta (mismo link).
    *  Las nuevas van al precio de hoy; si estaba paga, queda debiendo esas. */
-  addTickets: (id: number, quantity: number, overCapacity = false) =>
+  addTickets: (id: number, quantity: number, overCapacity = false, discounted = 0) =>
     request<{ sale: Sale; tickets: Ticket[]; public_url: string; email_status: EmailStatus }>(
       'POST',
       `/sales/${id}/tickets`,
-      { quantity, over_capacity: overCapacity || undefined },
+      { quantity, over_capacity: overCapacity || undefined, discounted: discounted || undefined },
     ),
   /** Sólo dirección: corregir a nombre de quién está o pasarla a otra función.
    *  `email_status` vacío = no hacía falta mandar el mail. */
@@ -753,7 +775,8 @@ export const api = {
     ),
   putAllocationRoles: (functionId: number, roles: string[]) =>
     request<{ roles: string[] }>('PUT', `/functions/${functionId}/allocation-roles`, { roles }),
-  putAllocations: (functionId: number, entries: Array<{ user_id: number; quantity: number }>) =>
+  /** Mandar siempre `discounted`: si falta, el server la deja en 0. */
+  putAllocations: (functionId: number, entries: Array<{ user_id: number; quantity: number; discounted: number }>) =>
     request<{ total_assigned: number; remaining: number }>(
       'PUT',
       `/functions/${functionId}/allocations`,

@@ -34,7 +34,12 @@ export function validateLocally(
   const ticket = snapshot.tickets.find((t) => t.code === code)
   if (!ticket) return { result: 'invalid' }
 
-  const base = { code, buyer_name: ticket.buyer_name, seller_name: ticket.seller_name }
+  const base = {
+    code,
+    buyer_name: ticket.buyer_name,
+    seller_name: ticket.seller_name,
+    discounted: ticket.discounted || undefined,
+  }
 
   if (ticket.status === 'void') {
     return { result: 'void', ...base }

@@ -52,7 +52,8 @@ function toDisplay(resp: CheckinResponse, listaDe?: string): DisplayResult {
         ok: true,
         sello: 'Válida',
         title: resp.buyer_name ?? 'Adelante',
-        detail: `Le vendió ${resp.seller_name}`,
+        // La de 50% se avisa: quien controla sabe que es la del descuento.
+        detail: `${resp.discounted ? 'Con 50% · l' : 'L'}e vendió ${resp.seller_name}`,
         seal: `Sello Acapelius · ${resp.checked_in_at ? timeOf(resp.checked_in_at) : ''}`,
         autoCloseMs: 2500,
       }
@@ -672,7 +673,9 @@ export function DoorModePage() {
       ok: true,
       sello: 'Válida',
       title: primero.buyer_name ?? 'Adelante',
-      detail: `${verdicts.length} entradas · le vendió ${primero.seller_name}`,
+      detail: `${verdicts.length} entradas${
+        verdicts.some((v) => v.discounted) ? ` (${verdicts.filter((v) => v.discounted).length} con 50%)` : ''
+      } · le vendió ${primero.seller_name}`,
       seal: `Sello Acapelius · ${primero.checked_in_at ? timeOf(primero.checked_in_at) : ''}`,
       autoCloseMs: 2500,
     })

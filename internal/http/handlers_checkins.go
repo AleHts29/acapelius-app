@@ -42,6 +42,9 @@ type checkinResponse struct {
 	SellerName  string     `json:"seller_name,omitempty"`
 	CheckedInAt *time.Time `json:"checked_in_at,omitempty"`
 	ByName      string     `json:"by_name,omitempty"` // quien lo registro antes
+	// Discounted: la entrada es con 50%; la puerta lo muestra para saber
+	// que es la del descuento (la del chico, por ejemplo).
+	Discounted bool `json:"discounted,omitempty"`
 	// wrong_function: a que funcion va la entrada. Sirve para decirle a la
 	// puerta "su entrada es del sabado 12" y no solo "no es de esta funcion".
 	FunctionName     *string    `json:"function_name,omitempty"`
@@ -93,7 +96,7 @@ func (s *Server) processCheckin(r *http.Request, functionID, userID int64, metho
 		return checkinResponse{}, err
 	}
 
-	resp := checkinResponse{Code: code, BuyerName: sale.BuyerName, SellerName: seller.Name}
+	resp := checkinResponse{Code: code, BuyerName: sale.BuyerName, SellerName: seller.Name, Discounted: ticket.Discounted}
 
 	if sale.FunctionID != functionID {
 		resp.Result = checkinWrongFunction

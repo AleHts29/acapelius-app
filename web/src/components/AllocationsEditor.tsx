@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ApiError, api } from '../api/client'
@@ -14,7 +14,8 @@ import { Status } from '../ui/Status'
  * a qué roles se les reparte (C22: coristas por defecto; se puede sumar
  * dirección o un rol propio), cuánto se repartió del cupo, una fila por
  * persona con stepper, y
- * guardado en batch. El "−" se frena en lo ya vendido. Con `soloLectura` (la
+ * guardado en batch. Debajo de cada persona, las entradas con 50% que le da
+ * dirección: van aparte de su cupo pero ocupan lugar en la función. El "−" se frena en lo ya vendido. Con `soloLectura` (la
  * función ya pasó) muestra el reparto como quedó, sin nada que tocar.
  * `onCambios` avisa si hay cambios sin guardar.
  */
@@ -29,6 +30,10 @@ export function AllocationsEditor({
 }) {
   const queryClient = useQueryClient()
   const [drafts, setDrafts] = useState<Record<number, number>>({})
+  // Entradas con 50% por persona, sin guardar. `conMedias`: a quién se le
+  // abrió la línea para darle, aunque todavía tenga 0.
+  const [draftsMedias, setDraftsMedias] = useState<Record<number, number>>({})
+  const [conMedias, setConMedias] = useState<number[]>([])
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   // El reparto anterior a "Repartir por igual", para poder deshacerlo.
@@ -58,11 +63,13 @@ export function AllocationsEditor({
 
   const save = useMutation({
     meta: { exito: 'Reparto guardado' },
-    mutationFn: (entries: Array<{ user_id: number; quantity: number }>) =>
+    mutationFn: (entries: Array<{ user_id: number; quantity: number; discounted: number }>) =>
       api.putAllocations(fn.id, entries),
     onSuccess: () => {
       setError(null)
       setDrafts({})
+      setDraftsMedias({})
+      setConMedias([])
       setAntesDeIgualar(null)
       setSaved(true)
       setTimeout(() => setSaved(false), 2500)
@@ -82,10 +89,11 @@ export function AllocationsEditor({
 
   // Solo cuentan los cambios de quien sigue en el tablero: si se sacó su rol
   // del reparto, su borrador ya no aplica.
-  const pendientes = Object.entries(drafts).filter(([userId, qty]) => {
-    const fila = board.data?.allocations.find((r) => r.user_id === Number(userId))
-    return fila !== undefined && fila.assigned !== qty
-  })
+  const pendientes = (board.data?.allocations ?? []).filter(
+    (r) =>
+      (drafts[r.user_id] !== undefined && drafts[r.user_id] !== r.assigned) ||
+      (draftsMedias[r.user_id] !== undefined && draftsMedias[r.user_id] !== r.discounted),
+  )
   const dirty = pendientes.length > 0
   useEffect(() => onCambios?.(dirty), [dirty, onCambios])
 
@@ -143,12 +151,15 @@ export function AllocationsEditor({
   }
 
   const value = (userId: number, assigned: number) => drafts[userId] ?? assigned
-  const totalAssigned = rows.reduce((acc, r) => acc + value(r.user_id, r.assigned), 0)
-  const totalSold = rows.reduce((acc, r) => acc + r.sold, 0)
+  const medias = (userId: number, discounted: number) => draftsMedias[userId] ?? discounted
+  const totalMedias = rows.reduce((acc, r) => acc + medias(r.user_id, r.discounted), 0)
+  // Las con 50% ocupan lugar: cuentan en lo repartido de la función.
+  const totalAssigned = rows.reduce((acc, r) => acc + value(r.user_id, r.assigned), 0) + totalMedias
+  const totalSold = rows.reduce((acc, r) => acc + r.sold + r.discounted_sold, 0)
   const unassigned = Math.max(fn.capacity - totalAssigned, 0)
   const overCapacity = totalAssigned > fn.capacity
 
-  const iguales = repartirPorIgual(fn.capacity, rows.map((r) => r.sold))
+  const iguales = repartirPorIgual(Math.max(fn.capacity - totalMedias, 0), rows.map((r) => r.sold))
   const yaIgualado = rows.every((r, i) => value(r.user_id, r.assigned) === iguales[i])
   function repartirIgual() {
     setAntesDeIgualar(drafts)
@@ -170,7 +181,7 @@ export function AllocationsEditor({
       <div>
         <div className="tile__meta">
           <span className="tile__q">
-            {totalAssigned} <em>de {fn.capacity} repartidas · {totalSold} vendidas</em>
+            {totalAssigned} <em>de {fn.capacity} repartidas{totalMedias > 0 ? ` (${totalMedias} con 50%)` : ''} · {totalSold} vendidas</em>
           </span>
           {soloLectura ? (
             <Status tone="mute">Ya pasó</Status>
@@ -225,43 +236,76 @@ export function AllocationsEditor({
       <div className="mini">
         {rows.map((row) => {
           const current = value(row.user_id, row.assigned)
+          const mediasActual = medias(row.user_id, row.discounted)
+          const lineaMedias = mediasActual > 0 || row.discounted_sold > 0 || conMedias.includes(row.user_id)
           return (
-            <Row
-              key={row.user_id}
-              title={row.seller_name}
-              sub={
-                current > 0 ? (
-                  <>
-                    Vendió {row.sold} de {current}
-                    <div className="tile__bar" aria-hidden>
-                      <i style={{ width: `${Math.min(100, (row.sold / current) * 100)}%` }} />
-                    </div>
-                  </>
-                ) : (
-                  'Sin cupo'
+            <Fragment key={row.user_id}>
+              <Row
+                title={row.seller_name}
+                sub={
+                  current > 0 ? (
+                    <>
+                      Vendió {row.sold} de {current}
+                      <div className="tile__bar" aria-hidden>
+                        <i style={{ width: `${Math.min(100, (row.sold / current) * 100)}%` }} />
+                      </div>
+                    </>
+                  ) : (
+                    'Sin cupo'
+                  )
+                }
+                amount={soloLectura ? String(current) : undefined}
+                status={
+                  soloLectura ? undefined : (
+                    <Stepper
+                      value={current}
+                      min={row.sold}
+                      onChange={(n) => {
+                        setDrafts({ ...drafts, [row.user_id]: n })
+                        setAntesDeIgualar(null)
+                      }}
+                    />
+                  )
+                }
+              />
+              {lineaMedias ? (
+                <div className="reparto-medias">
+                  <div>
+                    <span className="reparto-medias__t">Con 50%</span>
+                    <span className="rs">
+                      {row.discounted_sold > 0 ? `Usó ${row.discounted_sold} de ${mediasActual}` : 'Aparte de su cupo'}
+                    </span>
+                  </div>
+                  {soloLectura ? (
+                    <span className="rn">{mediasActual}</span>
+                  ) : (
+                    <Stepper
+                      value={mediasActual}
+                      min={row.discounted_sold}
+                      onChange={(n) => setDraftsMedias({ ...draftsMedias, [row.user_id]: n })}
+                    />
+                  )}
+                </div>
+              ) : (
+                !soloLectura && (
+                  <button
+                    type="button"
+                    className="card__a reparto-medias__dar"
+                    onClick={() => setConMedias([...conMedias, row.user_id])}
+                  >
+                    + Darle entradas con 50%
+                  </button>
                 )
-              }
-              amount={soloLectura ? String(current) : undefined}
-              status={
-                soloLectura ? undefined : (
-                  <Stepper
-                    value={current}
-                    min={row.sold}
-                    onChange={(n) => {
-                      setDrafts({ ...drafts, [row.user_id]: n })
-                      setAntesDeIgualar(null)
-                    }}
-                  />
-                )
-              }
-            />
+              )}
+            </Fragment>
           )
         })}
       </div>
       {!soloLectura && (
         <>
           <p className="rs" style={{ whiteSpace: 'normal', margin: 0 }}>
-            El − se frena en lo ya vendido: no podés bajar un cupo por debajo de eso.
+            El − se frena en lo ya vendido: no podés bajar un cupo por debajo de eso. Las entradas con 50% las
+            puede vender sólo a quien se las des.
           </p>
 
           <Button
@@ -270,9 +314,10 @@ export function AllocationsEditor({
             disabled={!dirty || overCapacity || save.isPending}
             onClick={() =>
               save.mutate(
-                pendientes.map(([userId, qty]) => ({
-                  user_id: Number(userId),
-                  quantity: qty,
+                pendientes.map((r) => ({
+                  user_id: r.user_id,
+                  quantity: value(r.user_id, r.assigned),
+                  discounted: medias(r.user_id, r.discounted),
                 })),
               )
             }

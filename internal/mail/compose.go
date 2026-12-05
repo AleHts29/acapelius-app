@@ -26,7 +26,9 @@ type TicketEmailData struct {
 	IsComp       bool
 	PublicURL    string   // BASE_URL/e/{sale_code}
 	TicketCodes  []string // para los nombres de adjuntos y las imagenes
-	BaseURL      string
+	// TicketDiscounted, a la par de TicketCodes: que entradas son con 50%.
+	TicketDiscounted []bool
+	BaseURL          string
 
 	// Detalle de la compra: el comprador lo tiene a mano y, si algo esta mal
 	// cargado, sabe exactamente que pedir que corrijan.
@@ -51,6 +53,17 @@ type TicketEmailData struct {
 	// que ya tenia: el mail arranca avisando y trae todas juntas. Las que ya
 	// tenia siguen siendo las mismas.
 	Added int
+}
+
+// discountedCount: cuantas de las entradas del mail son con 50%.
+func (data TicketEmailData) discountedCount() int {
+	n := 0
+	for _, d := range data.TicketDiscounted {
+		if d {
+			n++
+		}
+	}
+	return n
 }
 
 // ShortSaleCode es la referencia corta de la compra que ve el comprador: los
@@ -104,6 +117,10 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 
 	plural := "entrada"
 	subjectLead := "Tu entrada"
+	conDescuento := ""
+	if d := data.discountedCount(); d > 0 && !data.IsComp {
+		conDescuento = fmt.Sprintf(" (%d con 50%%)", d)
+	}
 	if data.Quantity > 1 {
 		plural = "entradas"
 		subjectLead = fmt.Sprintf("Tus %d entradas", data.Quantity)
@@ -134,7 +151,7 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 	if data.IsComp {
 		fmt.Fprintf(&textB, "Tenes %d %s de cortesia para %s.\n", data.Quantity, plural, eventName)
 	} else {
-		fmt.Fprintf(&textB, "Aca van tus %d %s para %s.\n", data.Quantity, plural, eventName)
+		fmt.Fprintf(&textB, "Aca van tus %d %s%s para %s.\n", data.Quantity, plural, conDescuento, eventName)
 	}
 	fmt.Fprintf(&textB, "\nCuando:  %s\nDonde:   %s\n", formatStartsAt(data.StartsAt), data.Venue)
 	if data.Address != "" {
@@ -202,13 +219,17 @@ func ComposeTicketEmail(data TicketEmailData, qrPNG func(code string) ([]byte, e
 		fmt.Fprintf(&b, `<p style="margin:0 0 18px">Tenes <strong>%d %s de cortesia</strong>. ¡Te esperamos!</p>`, data.Quantity, plural)
 	} else {
 		fmt.Fprintf(&b, `<p style="margin:0 0 18px">Aca %s <strong>%d %s</strong>. ¡Te esperamos!</p>`,
-			map[bool]string{true: "va tu", false: "van tus"}[data.Quantity == 1], data.Quantity, plural)
+			map[bool]string{true: "va tu", false: "van tus"}[data.Quantity == 1], data.Quantity, plural+esc(conDescuento))
 	}
 
 	// Una tarjeta por entrada, con su QR y su link individual.
 	for i, code := range data.TicketCodes {
 		fmt.Fprintf(&b, `<div style="border:2px solid %s;border-radius:14px;padding:18px 16px;margin:0 0 14px;text-align:center;background:%s">`, brandBordo, brandCream)
-		fmt.Fprintf(&b, `<p style="margin:0 0 10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:12px;color:%s">Entrada %d de %d</p>`, brandBordo, i+1, data.Quantity)
+		etiqueta := ""
+		if i < len(data.TicketDiscounted) && data.TicketDiscounted[i] {
+			etiqueta = " · con 50%"
+		}
+		fmt.Fprintf(&b, `<p style="margin:0 0 10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:12px;color:%s">Entrada %d de %d%s</p>`, brandBordo, i+1, data.Quantity, etiqueta)
 		fmt.Fprintf(&b, `<img src="%s/api/public/tickets/%s.png" width="220" height="220" alt="QR de la entrada %d" style="background:#fff;border-radius:10px">`, data.BaseURL, esc(code), i+1)
 		if data.Quantity > 1 {
 			fmt.Fprintf(&b, `<p style="margin:12px 0 0;font-size:13px"><a href="%s/t/%s" style="color:%s">Reenviar solo esta entrada →</a></p>`, data.BaseURL, esc(code), brandBordo)
@@ -305,10 +326,22 @@ func detalleCompra(data TicketEmailData, eventName string) []filaDetalle {
 		add("Entradas", cant, esc(cant), false)
 	} else {
 		cant := fmt.Sprintf("%d", n)
+		d := data.discountedCount()
+		if d > 0 {
+			cant = fmt.Sprintf("%d (%d con 50%%)", n, d)
+		}
 		// "2 × $12.000" solo si el total sale de ahi; si la venta se hizo con
 		// otro precio (o se paso de funcion), la cuenta no cerraria.
-		if data.PriceCents > 0 && data.PriceCents*int64(n) == data.AmountCents {
-			cant = fmt.Sprintf("%d × %s", n, Money(data.PriceCents))
+		mitad := data.PriceCents / 2
+		if data.PriceCents > 0 && data.PriceCents*int64(n-d)+mitad*int64(d) == data.AmountCents {
+			switch {
+			case d == 0:
+				cant = fmt.Sprintf("%d × %s", n, Money(data.PriceCents))
+			case d == n:
+				cant = fmt.Sprintf("%d con 50%% × %s", d, Money(mitad))
+			default:
+				cant = fmt.Sprintf("%d × %s + %d con 50%% × %s", n-d, Money(data.PriceCents), d, Money(mitad))
+			}
 		}
 		add("Entradas", cant, esc(cant), false)
 		add("Total", Money(data.AmountCents), Money(data.AmountCents), true)

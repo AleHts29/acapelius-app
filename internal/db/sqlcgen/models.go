@@ -14,6 +14,7 @@ type Allocation struct {
 	FunctionID int64     `json:"function_id"`
 	Quantity   int32     `json:"quantity"`
 	CreatedAt  time.Time `json:"created_at"`
+	Discounted int32     `json:"discounted"`
 }
 
 type Checkin struct {
@@ -91,6 +92,7 @@ type Sale struct {
 	PaidCents     int64      `json:"paid_cents"`
 	OverCapacity  bool       `json:"over_capacity"`
 	DirectToBox   bool       `json:"direct_to_box"`
+	DiscountedQty int32      `json:"discounted_qty"`
 }
 
 type SalePayment struct {
@@ -147,11 +149,12 @@ type SettlementReminder struct {
 }
 
 type Ticket struct {
-	ID        int64     `json:"id"`
-	SaleID    int64     `json:"sale_id"`
-	Code      string    `json:"code"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         int64     `json:"id"`
+	SaleID     int64     `json:"sale_id"`
+	Code       string    `json:"code"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	Discounted bool      `json:"discounted"`
 }
 
 type User struct {

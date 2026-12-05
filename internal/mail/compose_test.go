@@ -263,3 +263,27 @@ func TestComposeEntradasSumadas(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeEntradasConDescuento(t *testing.T) {
+	t.Parallel()
+
+	data := sampleData()
+	data.PriceCents = 800000
+	data.AmountCents = 2000000 // 2 × $8.000 + 1 × $4.000
+	data.TicketDiscounted = []bool{false, false, true}
+
+	msg, err := mail.ComposeTicketEmail(data, fakePNG)
+	if err != nil {
+		t.Fatalf("ComposeTicketEmail: %v", err)
+	}
+	for _, body := range []string{msg.HTML, msg.Text} {
+		for _, want := range []string{"3 entradas (1 con 50%)", "2 × $8.000 + 1 con 50% × $4.000"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("falta %q:\n%s", want, body)
+			}
+		}
+	}
+	if !strings.Contains(msg.HTML, "Entrada 3 de 3 · con 50%") || strings.Contains(msg.HTML, "Entrada 1 de 3 · con 50%") {
+		t.Fatalf("solo la tercera va marcada con 50%%:\n%s", msg.HTML)
+	}
+}

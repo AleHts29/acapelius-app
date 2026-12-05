@@ -288,6 +288,9 @@ type putAllocationsRequest struct {
 	Allocations []struct {
 		UserID   int64 `json:"user_id"`
 		Quantity int32 `json:"quantity"`
+		// Discounted: entradas con 50% que direccion le da, aparte de su
+		// cupo. Si no viene, queda en 0.
+		Discounted int32 `json:"discounted"`
 	} `json:"allocations"`
 }
 
@@ -303,7 +306,9 @@ func funcionTerminada(startsAt, ahora time.Time) bool {
 //  1. SUM(allocations) <= capacity                (allocation_exceeded)
 //  2. cada cupo >= lo ya vendido por esa corista  (allocation_below_sold)
 //
-// Cantidad 0 borra la asignacion. Una funcion que ya paso no acepta cambios: su
+// Las entradas con 50% cuentan en los dos: ocupan lugar en la funcion y no
+// se pueden bajar de las que ya uso. Cantidad 0 de las dos borra la
+// asignacion. Una funcion que ya paso no acepta cambios: su
 // reparto es historia.
 func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 	functionID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -317,7 +322,7 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, entry := range req.Allocations {
-		if entry.Quantity < 0 {
+		if entry.Quantity < 0 || entry.Discounted < 0 {
 			httpx.Error(w, http.StatusBadRequest, httpx.CodeValidation, "Las cantidades no pueden ser negativas.")
 			return
 		}
@@ -386,16 +391,21 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 			httpx.Internal(w, r, err)
 			return
 		}
-		if int64(entry.Quantity) < sold {
+		if int64(entry.Quantity) < sold.Regular {
 			httpx.Error(w, http.StatusConflict, httpx.CodeAllocationBelowSold,
-				fmt.Sprintf("%s ya vendió %d: no podés bajar de %d.", seller.Name, sold, sold))
+				fmt.Sprintf("%s ya vendió %d: no podés bajar de %d.", seller.Name, sold.Regular, sold.Regular))
+			return
+		}
+		if int64(entry.Discounted) < sold.Discounted {
+			httpx.Error(w, http.StatusConflict, httpx.CodeAllocationBelowSold,
+				fmt.Sprintf("%s ya vendió %d con 50%%: no podés bajar de %d.", seller.Name, sold.Discounted, sold.Discounted))
 			return
 		}
 	}
 
 	// Aplicar el batch y despues validar el invariante 1 sobre el resultado.
 	for _, entry := range req.Allocations {
-		if entry.Quantity == 0 {
+		if entry.Quantity == 0 && entry.Discounted == 0 {
 			if err := q.DeleteAllocation(ctx, sqlcgen.DeleteAllocationParams{
 				OrganizationID: s.org(ctx),
 				UserID:         entry.UserID,
@@ -411,6 +421,7 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 			UserID:         entry.UserID,
 			FunctionID:     functionID,
 			Quantity:       entry.Quantity,
+			Discounted:     entry.Discounted,
 		}); err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -459,17 +470,20 @@ func (s *Server) handleMyAllocations(w http.ResponseWriter, r *http.Request) {
 	type myAllocation struct {
 		sqlcgen.MyAllocationsRow
 		Remaining int64 `json:"remaining"`
+		// DiscountedRemaining: las con 50% que todavia puede vender.
+		DiscountedRemaining int64 `json:"discounted_remaining"`
 	}
 	out := make([]myAllocation, 0, len(rows))
 	for _, row := range rows {
 		if functionID != nil && row.FunctionID != *functionID {
 			continue
 		}
-		remaining := int64(row.Assigned) - row.Sold
-		if remaining < 0 {
-			remaining = 0
-		}
-		out = append(out, myAllocation{MyAllocationsRow: row, Remaining: remaining})
+		remaining := max(int64(row.Assigned)-row.Sold, 0)
+		out = append(out, myAllocation{
+			MyAllocationsRow:    row,
+			Remaining:           remaining,
+			DiscountedRemaining: max(int64(row.Discounted)-row.DiscountedSold, 0),
+		})
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"allocations": out})
 }
@@ -497,6 +511,7 @@ func (s *Server) handlePublicTicket(w http.ResponseWriter, r *http.Request) {
 		"is_comp":       row.IsComp,
 		"voided":        row.VoidedAt != nil || row.Status == string(domain.TicketVoid),
 		"ticket_index":  row.TicketIndex,
+		"discounted":    row.Discounted,
 		"sale_quantity": row.SaleQuantity,
 		"function": map[string]any{
 			"name":      row.FunctionName,

@@ -26,7 +26,7 @@ WHERE s.function_id = sqlc.arg(function_id)::bigint
 -- Solo si la funcion es de la organizacion; si no, no inserta (ErrNoRows).
 -- direct_to_box: si quien vende es direccion en esa temporada, lo que cobre ya
 -- esta en la caja y no genera rendicion (C22).
-INSERT INTO sales (function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, is_comp, notes, over_capacity, direct_to_box)
+INSERT INTO sales (function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, is_comp, notes, over_capacity, direct_to_box, discounted_qty)
 SELECT
   f.id,
   sqlc.arg(seller_id)::bigint,
@@ -42,7 +42,8 @@ SELECT
   EXISTS (SELECT 1 FROM season_members m
           WHERE m.season_id = f.season_id
             AND m.user_id = sqlc.arg(seller_id)::bigint
-            AND m.role = 'admin')
+            AND m.role = 'admin'),
+  sqlc.arg(discounted_qty)::integer
 FROM functions f
 JOIN seasons se ON se.id = f.season_id
 WHERE f.id = sqlc.arg(function_id)::bigint
@@ -52,8 +53,8 @@ RETURNING *;
 -- name: CreateTicket :one
 -- Se llama justo despues de CreateSale o AddTicketsToSale, con el sale_id que
 -- devolvio esa misma transaccion: la venta ya fue verificada.
-INSERT INTO tickets (sale_id, code)
-VALUES (sqlc.arg(sale_id)::bigint, sqlc.arg(code)::text)
+INSERT INTO tickets (sale_id, code, discounted)
+VALUES (sqlc.arg(sale_id)::bigint, sqlc.arg(code)::text, sqlc.arg(discounted)::boolean)
 RETURNING *;
 
 -- name: GetSale :one
@@ -141,6 +142,7 @@ RETURNING s.*;
 -- vendieron. El handler ya lockeo la funcion de la venta.
 UPDATE sales s
 SET quantity = s.quantity + sqlc.arg(added)::integer,
+    discounted_qty = s.discounted_qty + sqlc.arg(added_discounted)::integer,
     amount_cents = s.amount_cents + sqlc.arg(added_cents)::bigint,
     over_capacity = s.over_capacity OR sqlc.arg(over_capacity)::boolean
 FROM functions f

@@ -200,7 +200,7 @@ func (q *Queries) ListSalesPage(ctx context.Context, arg ListSalesPageParams) ([
 }
 
 const salesByIDs = `-- name: SalesByIDs :many
-SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, u.name AS seller_name
+SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty, u.name AS seller_name
 FROM sales s
 JOIN functions f ON f.id = s.function_id
 JOIN seasons se ON se.id = f.season_id
@@ -233,6 +233,7 @@ type SalesByIDsRow struct {
 	PaidCents     int64      `json:"paid_cents"`
 	OverCapacity  bool       `json:"over_capacity"`
 	DirectToBox   bool       `json:"direct_to_box"`
+	DiscountedQty int32      `json:"discounted_qty"`
 	SellerName    string     `json:"seller_name"`
 }
 
@@ -267,6 +268,7 @@ func (q *Queries) SalesByIDs(ctx context.Context, arg SalesByIDsParams) ([]Sales
 			&i.PaidCents,
 			&i.OverCapacity,
 			&i.DirectToBox,
+			&i.DiscountedQty,
 			&i.SellerName,
 		); err != nil {
 			return nil, err

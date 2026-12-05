@@ -8,6 +8,7 @@ import {
   dayLabel,
   daysAgo,
   centavosAMonto,
+  cuantasEntradas,
   escribirMonto,
   formatMoney,
   functionDay,
@@ -449,7 +450,7 @@ export function SaleSheet({
     </>
   ) : undefined
 
-  const sub = `${sale.quantity} ${sale.quantity === 1 ? 'entrada' : 'entradas'}${
+  const sub = `${cuantasEntradas(sale.quantity, sale.discounted_qty)}${
     sale.last_email_at ? ` · QR enviado ${daysAgo(sale.last_email_at)}` : ''
   }`
 
@@ -709,6 +710,7 @@ function SumarEntradas({
   const queryClient = useQueryClient()
   const { seasonId } = useSeason()
   const [cantidad, setCantidad] = useState(1)
+  const [medias, setMedias] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [sinLugar, setSinLugar] = useState(false)
 
@@ -728,18 +730,30 @@ function SumarEntradas({
 
   // El tope: lo que queda en la función y, para la corista, en su cupo.
   // Sobre cupo no tiene tope de la función: lo decide dirección.
+  // Las con 50% que le dio dirección también se pueden sumar, aparte del cupo.
   const libres = fn ? Math.max(fn.capacity - fn.sold, 0) : undefined
-  const restoCupo = usaCupo && myAllocations.data ? (cupo?.remaining ?? 0) : undefined
+  const mediasQueLeQuedan = cupo?.discounted_remaining ?? 0
+  const restoComun = usaCupo && myAllocations.data ? (cupo?.remaining ?? 0) : undefined
+  const restoCupo = restoComun === undefined ? undefined : restoComun + mediasQueLeQuedan
   const tope = sinLugar ? 50 : restoCupo !== undefined && libres !== undefined ? Math.min(restoCupo, libres) : (restoCupo ?? libres)
   const sinCupo = usaCupo && restoCupo === 0
 
+  const puedeMedias = !sale.is_comp && (isAdmin || mediasQueLeQuedan > 0)
+  const minMedias = restoComun === undefined ? 0 : Math.max(cantidad - restoComun, 0)
+  const maxMedias = isAdmin ? cantidad : Math.min(cantidad, mediasQueLeQuedan)
+  const mediasSuma = puedeMedias ? Math.min(Math.max(medias, minMedias), maxMedias) : 0
+
   const precio = sale.is_comp ? 0 : fn?.price_cents
+  const precioMedia = precio === undefined ? undefined : Math.floor(precio / 2)
   const queda = sale.quantity + cantidad
-  const total = precio === undefined ? undefined : sale.amount_cents + precio * cantidad
+  const total =
+    precio === undefined || precioMedia === undefined
+      ? undefined
+      : sale.amount_cents + precio * (cantidad - mediasSuma) + precioMedia * mediasSuma
 
   const sumar = useMutation({
     meta: { exito: false },
-    mutationFn: (sobreCupo: boolean) => api.addTickets(sale.id, cantidad, sobreCupo),
+    mutationFn: (sobreCupo: boolean) => api.addTickets(sale.id, cantidad, sobreCupo, mediasSuma),
     onSuccess: ({ sale: s, email_status }) => {
       // El cupo y lo vendido de la función cambiaron.
       void queryClient.invalidateQueries({ queryKey: ['my-allocations'] })
@@ -753,8 +767,20 @@ function SumarEntradas({
   })
 
   const filas: Array<[string, ReactNode]> = [
-    ['Ya tiene', `${sale.quantity} ${sale.quantity === 1 ? 'entrada' : 'entradas'}`],
-    ['Suma', sale.is_comp ? `${cantidad} de cortesía` : precio === undefined ? '…' : `${cantidad} × ${formatMoney(precio)}`],
+    ['Ya tiene', cuantasEntradas(sale.quantity, sale.discounted_qty)],
+    [
+      'Suma',
+      sale.is_comp
+        ? `${cantidad} de cortesía`
+        : precio === undefined || precioMedia === undefined
+          ? '…'
+          : [
+              cantidad - mediasSuma > 0 ? `${cantidad - mediasSuma} × ${formatMoney(precio)}` : null,
+              mediasSuma > 0 ? `${mediasSuma} con 50% × ${formatMoney(precioMedia)}` : null,
+            ]
+              .filter(Boolean)
+              .join(' + '),
+    ],
     ['Queda en', `${queda} entradas${sale.is_comp || total === undefined ? '' : ` · ${formatMoney(total)}`}`],
     ...(sale.is_comp || total === undefined
       ? []
@@ -800,6 +826,27 @@ function SumarEntradas({
               }
             />
           </div>
+          {puedeMedias && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--s3)' }}>
+              <span className="field__label">
+                De esas, con 50%
+                {!isAdmin && (
+                  <span className="rs" style={{ display: 'block' }}>
+                    Te {mediasQueLeQuedan === 1 ? 'queda' : 'quedan'} {mediasQueLeQuedan} de dirección
+                  </span>
+                )}
+              </span>
+              <Stepper
+                value={mediasSuma}
+                onChange={setMedias}
+                min={minMedias}
+                max={maxMedias}
+                maxReason={
+                  maxMedias === cantidad ? 'No pueden ser más que las que sumás.' : 'No te quedan más con 50%: te las da dirección.'
+                }
+              />
+            </div>
+          )}
           <DataList rows={filas} />
           <span className="rs" style={{ whiteSpace: 'normal' }}>
             {sale.is_comp ? '' : 'Al precio de hoy: las que ya tenía no cambian. '}

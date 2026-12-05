@@ -832,6 +832,17 @@ button.rule__c:hover { color: var(--ink) }
 .reparto-igual { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap }
 .reparto-igual .rs { flex: 1; min-width: 200px; white-space: normal }
 
+/* Nueva venta: cuántas de las entradas van con 50%. */
+.venta-medias { margin-top: var(--s1); padding: var(--s2) var(--s3); display: flex; align-items: center; justify-content: space-between; gap: var(--s3); background: var(--ok-soft) }
+.venta-medias > div:first-child { display: flex; flex-direction: column }
+.venta-medias__t { font-size: 14px; font-weight: 500; color: var(--ok) }
+
+/* Entradas con 50% de una persona, debajo de su fila del reparto. */
+.reparto-medias { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 6px var(--s3) 10px; background: var(--ok-soft) }
+.reparto-medias > div:first-child { display: flex; flex-direction: column }
+.reparto-medias__t { font-size: 14px; font-weight: 500; color: var(--ok) }
+.reparto-medias__dar { display: block; margin: -4px var(--s3) 8px; font-size: 13px }
+
 /* A quién se le reparte (C22): botones que se prenden y apagan, varios a la vez. */
 .reparto-roles { display: flex; flex-direction: column; gap: var(--s1) }
 .reparto-roles__t { font-size: 12px; color: var(--ink3); text-transform: uppercase; letter-spacing: 0.08em }

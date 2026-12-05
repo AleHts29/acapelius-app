@@ -18,6 +18,9 @@ type publicTicket struct {
 	Code    string `json:"code"`
 	Payload string `json:"payload"`
 	Status  string `json:"status"`
+	// Discounted: entrada con 50%. Se muestra para que en la puerta sepan
+	// cual es.
+	Discounted bool `json:"discounted"`
 }
 
 type publicFunction struct {
@@ -73,7 +76,7 @@ func (s *Server) handlePublicSale(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	for _, t := range tickets {
-		pt := publicTicket{Code: t.Code, Status: t.Status}
+		pt := publicTicket{Code: t.Code, Status: t.Status, Discounted: t.Discounted}
 		// Una entrada anulada no lleva QR valido; se muestra su estado.
 		if t.Status != string(domain.TicketVoid) {
 			pt.Payload = s.signer.Payload(t.Code)

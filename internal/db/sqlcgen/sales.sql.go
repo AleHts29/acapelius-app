@@ -13,22 +13,24 @@ import (
 const addTicketsToSale = `-- name: AddTicketsToSale :one
 UPDATE sales s
 SET quantity = s.quantity + $1::integer,
-    amount_cents = s.amount_cents + $2::bigint,
-    over_capacity = s.over_capacity OR $3::boolean
+    discounted_qty = s.discounted_qty + $2::integer,
+    amount_cents = s.amount_cents + $3::bigint,
+    over_capacity = s.over_capacity OR $4::boolean
 FROM functions f
 JOIN seasons se ON se.id = f.season_id
 WHERE f.id = s.function_id
-  AND s.id = $4::bigint
-  AND se.organization_id = $5::bigint
-RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+  AND s.id = $5::bigint
+  AND se.organization_id = $6::bigint
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
 `
 
 type AddTicketsToSaleParams struct {
-	Added          int32 `json:"added"`
-	AddedCents     int64 `json:"added_cents"`
-	OverCapacity   bool  `json:"over_capacity"`
-	ID             int64 `json:"id"`
-	OrganizationID int64 `json:"organization_id"`
+	Added           int32 `json:"added"`
+	AddedDiscounted int32 `json:"added_discounted"`
+	AddedCents      int64 `json:"added_cents"`
+	OverCapacity    bool  `json:"over_capacity"`
+	ID              int64 `json:"id"`
+	OrganizationID  int64 `json:"organization_id"`
 }
 
 // Sumar entradas a una venta que ya existe: viene con alguien mas. Las nuevas
@@ -37,6 +39,7 @@ type AddTicketsToSaleParams struct {
 func (q *Queries) AddTicketsToSale(ctx context.Context, arg AddTicketsToSaleParams) (Sale, error) {
 	row := q.db.QueryRow(ctx, addTicketsToSale,
 		arg.Added,
+		arg.AddedDiscounted,
 		arg.AddedCents,
 		arg.OverCapacity,
 		arg.ID,
@@ -62,6 +65,7 @@ func (q *Queries) AddTicketsToSale(ctx context.Context, arg AddTicketsToSalePara
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -129,7 +133,7 @@ func (q *Queries) CountTicketsBySaleAndStatus(ctx context.Context, arg CountTick
 }
 
 const createSale = `-- name: CreateSale :one
-INSERT INTO sales (function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, is_comp, notes, over_capacity, direct_to_box)
+INSERT INTO sales (function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, is_comp, notes, over_capacity, direct_to_box, discounted_qty)
 SELECT
   f.id,
   $1::bigint,
@@ -145,12 +149,13 @@ SELECT
   EXISTS (SELECT 1 FROM season_members m
           WHERE m.season_id = f.season_id
             AND m.user_id = $1::bigint
-            AND m.role = 'admin')
+            AND m.role = 'admin'),
+  $11::integer
 FROM functions f
 JOIN seasons se ON se.id = f.season_id
-WHERE f.id = $11::bigint
-  AND se.organization_id = $12::bigint
-RETURNING id, function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, payment_status, payment_method, is_comp, notes, voided_at, created_at, paid_cents, over_capacity, direct_to_box
+WHERE f.id = $12::bigint
+  AND se.organization_id = $13::bigint
+RETURNING id, function_id, seller_id, code, buyer_name, buyer_email, buyer_phone, quantity, amount_cents, payment_status, payment_method, is_comp, notes, voided_at, created_at, paid_cents, over_capacity, direct_to_box, discounted_qty
 `
 
 type CreateSaleParams struct {
@@ -164,6 +169,7 @@ type CreateSaleParams struct {
 	IsComp         bool    `json:"is_comp"`
 	Notes          *string `json:"notes"`
 	OverCapacity   bool    `json:"over_capacity"`
+	DiscountedQty  int32   `json:"discounted_qty"`
 	FunctionID     int64   `json:"function_id"`
 	OrganizationID int64   `json:"organization_id"`
 }
@@ -183,6 +189,7 @@ func (q *Queries) CreateSale(ctx context.Context, arg CreateSaleParams) (Sale, e
 		arg.IsComp,
 		arg.Notes,
 		arg.OverCapacity,
+		arg.DiscountedQty,
 		arg.FunctionID,
 		arg.OrganizationID,
 	)
@@ -206,6 +213,7 @@ func (q *Queries) CreateSale(ctx context.Context, arg CreateSaleParams) (Sale, e
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -250,20 +258,21 @@ func (q *Queries) CreateSalePayment(ctx context.Context, arg CreateSalePaymentPa
 }
 
 const createTicket = `-- name: CreateTicket :one
-INSERT INTO tickets (sale_id, code)
-VALUES ($1::bigint, $2::text)
-RETURNING id, sale_id, code, status, created_at
+INSERT INTO tickets (sale_id, code, discounted)
+VALUES ($1::bigint, $2::text, $3::boolean)
+RETURNING id, sale_id, code, status, created_at, discounted
 `
 
 type CreateTicketParams struct {
-	SaleID int64  `json:"sale_id"`
-	Code   string `json:"code"`
+	SaleID     int64  `json:"sale_id"`
+	Code       string `json:"code"`
+	Discounted bool   `json:"discounted"`
 }
 
 // Se llama justo despues de CreateSale o AddTicketsToSale, con el sale_id que
 // devolvio esa misma transaccion: la venta ya fue verificada.
 func (q *Queries) CreateTicket(ctx context.Context, arg CreateTicketParams) (Ticket, error) {
-	row := q.db.QueryRow(ctx, createTicket, arg.SaleID, arg.Code)
+	row := q.db.QueryRow(ctx, createTicket, arg.SaleID, arg.Code, arg.Discounted)
 	var i Ticket
 	err := row.Scan(
 		&i.ID,
@@ -271,6 +280,7 @@ func (q *Queries) CreateTicket(ctx context.Context, arg CreateTicketParams) (Tic
 		&i.Code,
 		&i.Status,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }
@@ -364,7 +374,7 @@ func (q *Queries) GetMapsURLByShort(ctx context.Context, short string) (*string,
 
 const getPublicSale = `-- name: GetPublicSale :one
 
-SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box,
+SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty,
   f.name AS function_name,
   f.venue AS function_venue,
   f.starts_at AS function_starts_at,
@@ -394,6 +404,7 @@ type GetPublicSaleRow struct {
 	PaidCents        int64      `json:"paid_cents"`
 	OverCapacity     bool       `json:"over_capacity"`
 	DirectToBox      bool       `json:"direct_to_box"`
+	DiscountedQty    int32      `json:"discounted_qty"`
 	FunctionName     *string    `json:"function_name"`
 	FunctionVenue    string     `json:"function_venue"`
 	FunctionStartsAt time.Time  `json:"function_starts_at"`
@@ -426,6 +437,7 @@ func (q *Queries) GetPublicSale(ctx context.Context, code string) (GetPublicSale
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 		&i.FunctionName,
 		&i.FunctionVenue,
 		&i.FunctionStartsAt,
@@ -435,7 +447,7 @@ func (q *Queries) GetPublicSale(ctx context.Context, code string) (GetPublicSale
 }
 
 const getPublicTicketByCode = `-- name: GetPublicTicketByCode :one
-SELECT id, sale_id, code, status, created_at FROM tickets WHERE code = $1::text
+SELECT id, sale_id, code, status, created_at, discounted FROM tickets WHERE code = $1::text
 `
 
 func (q *Queries) GetPublicTicketByCode(ctx context.Context, code string) (Ticket, error) {
@@ -447,12 +459,13 @@ func (q *Queries) GetPublicTicketByCode(ctx context.Context, code string) (Ticke
 		&i.Code,
 		&i.Status,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }
 
 const getSale = `-- name: GetSale :one
-SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box FROM sales s
+SELECT s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty FROM sales s
 JOIN functions f ON f.id = s.function_id
 JOIN seasons se ON se.id = f.season_id
 WHERE s.id = $1::bigint
@@ -486,6 +499,7 @@ func (q *Queries) GetSale(ctx context.Context, arg GetSaleParams) (Sale, error) 
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -504,7 +518,7 @@ func (q *Queries) GetSaleCodeByShort(ctx context.Context, short string) (string,
 }
 
 const getTicket = `-- name: GetTicket :one
-SELECT t.id, t.sale_id, t.code, t.status, t.created_at FROM tickets t
+SELECT t.id, t.sale_id, t.code, t.status, t.created_at, t.discounted FROM tickets t
 JOIN sales s ON s.id = t.sale_id
 JOIN functions f ON f.id = s.function_id
 JOIN seasons se ON se.id = f.season_id
@@ -526,12 +540,13 @@ func (q *Queries) GetTicket(ctx context.Context, arg GetTicketParams) (Ticket, e
 		&i.Code,
 		&i.Status,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }
 
 const getTicketByCode = `-- name: GetTicketByCode :one
-SELECT t.id, t.sale_id, t.code, t.status, t.created_at FROM tickets t
+SELECT t.id, t.sale_id, t.code, t.status, t.created_at, t.discounted FROM tickets t
 JOIN sales s ON s.id = t.sale_id
 JOIN functions f ON f.id = s.function_id
 JOIN seasons se ON se.id = f.season_id
@@ -555,6 +570,7 @@ func (q *Queries) GetTicketByCode(ctx context.Context, arg GetTicketByCodeParams
 		&i.Code,
 		&i.Status,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }
@@ -639,7 +655,7 @@ func (q *Queries) ListSalePayments(ctx context.Context, saleID int64) ([]ListSal
 
 const listSalesDetailed = `-- name: ListSalesDetailed :many
 SELECT
-  s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box,
+  s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty,
   f.venue AS function_venue,
   f.starts_at AS function_starts_at,
   f.name AS function_name,
@@ -682,6 +698,7 @@ type ListSalesDetailedRow struct {
 	PaidCents        int64      `json:"paid_cents"`
 	OverCapacity     bool       `json:"over_capacity"`
 	DirectToBox      bool       `json:"direct_to_box"`
+	DiscountedQty    int32      `json:"discounted_qty"`
 	FunctionVenue    string     `json:"function_venue"`
 	FunctionStartsAt time.Time  `json:"function_starts_at"`
 	FunctionName     *string    `json:"function_name"`
@@ -719,6 +736,7 @@ func (q *Queries) ListSalesDetailed(ctx context.Context, arg ListSalesDetailedPa
 			&i.PaidCents,
 			&i.OverCapacity,
 			&i.DirectToBox,
+			&i.DiscountedQty,
 			&i.FunctionVenue,
 			&i.FunctionStartsAt,
 			&i.FunctionName,
@@ -736,7 +754,7 @@ func (q *Queries) ListSalesDetailed(ctx context.Context, arg ListSalesDetailedPa
 }
 
 const listTicketsBySale = `-- name: ListTicketsBySale :many
-SELECT id, sale_id, code, status, created_at FROM tickets WHERE sale_id = $1 ORDER BY id
+SELECT id, sale_id, code, status, created_at, discounted FROM tickets WHERE sale_id = $1 ORDER BY id
 `
 
 // Sin organizacion: el caller ya resolvio la venta (GetSale acotado, o
@@ -756,6 +774,7 @@ func (q *Queries) ListTicketsBySale(ctx context.Context, saleID int64) ([]Ticket
 			&i.Code,
 			&i.Status,
 			&i.CreatedAt,
+			&i.Discounted,
 		); err != nil {
 			return nil, err
 		}
@@ -781,7 +800,7 @@ FROM (
   FROM sale_payments p WHERE p.sale_id = $1::bigint
 ) c
 WHERE s.id = $1::bigint
-RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
 `
 
 // Recalcula el cache de la venta desde sus cobros: cuanto lleva cobrado, si
@@ -810,6 +829,7 @@ func (q *Queries) RecalcSalePayment(ctx context.Context, saleID int64) (Sale, er
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -864,7 +884,7 @@ JOIN seasons se ON se.id = f.season_id
 WHERE f.id = s.function_id
   AND s.id = $6::bigint
   AND se.organization_id = $7::bigint
-RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
 `
 
 type UpdateSaleDetailsParams struct {
@@ -910,6 +930,7 @@ func (q *Queries) UpdateSaleDetails(ctx context.Context, arg UpdateSaleDetailsPa
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -923,7 +944,7 @@ JOIN seasons se ON se.id = f.season_id
 WHERE f.id = s.function_id
   AND s.id = $3::bigint
   AND se.organization_id = $4::bigint
-RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
 `
 
 type UpdateSalePaymentParams struct {
@@ -960,6 +981,7 @@ func (q *Queries) UpdateSalePayment(ctx context.Context, arg UpdateSalePaymentPa
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -971,7 +993,7 @@ JOIN seasons se ON se.id = f.season_id
 WHERE f.id = s.function_id
   AND s.id = $1::bigint
   AND se.organization_id = $2::bigint
-RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
 `
 
 type VoidSaleParams struct {
@@ -1001,6 +1023,7 @@ func (q *Queries) VoidSale(ctx context.Context, arg VoidSaleParams) (Sale, error
 		&i.PaidCents,
 		&i.OverCapacity,
 		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }
@@ -1013,7 +1036,7 @@ JOIN seasons se ON se.id = f.season_id
 WHERE s.id = t.sale_id
   AND t.id = $1::bigint
   AND se.organization_id = $2::bigint
-RETURNING t.id, t.sale_id, t.code, t.status, t.created_at
+RETURNING t.id, t.sale_id, t.code, t.status, t.created_at, t.discounted
 `
 
 type VoidTicketParams struct {
@@ -1030,6 +1053,7 @@ func (q *Queries) VoidTicket(ctx context.Context, arg VoidTicketParams) (Ticket,
 		&i.Code,
 		&i.Status,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }

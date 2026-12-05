@@ -87,7 +87,11 @@ SELECT
   COALESCE(a.quantity, 0)::integer AS assigned,
   (SELECT COUNT(*) FROM tickets t JOIN sales s ON t.sale_id = s.id
    WHERE s.seller_id = u.id AND s.function_id = $1::bigint
-     AND NOT s.is_comp AND t.status <> 'void')::bigint AS sold
+     AND NOT s.is_comp AND NOT t.discounted AND t.status <> 'void')::bigint AS sold,
+  COALESCE(a.discounted, 0)::integer AS discounted,
+  (SELECT COUNT(*) FROM tickets t JOIN sales s ON t.sale_id = s.id
+   WHERE s.seller_id = u.id AND s.function_id = $1::bigint
+     AND NOT s.is_comp AND t.discounted AND t.status <> 'void')::bigint AS discounted_sold
 FROM users u
 JOIN functions f ON f.id = $1::bigint
 JOIN seasons se ON se.id = f.season_id
@@ -105,15 +109,19 @@ type FunctionAllocationBoardParams struct {
 }
 
 type FunctionAllocationBoardRow struct {
-	UserID     int64  `json:"user_id"`
-	SellerName string `json:"seller_name"`
-	Assigned   int32  `json:"assigned"`
-	Sold       int64  `json:"sold"`
+	UserID         int64  `json:"user_id"`
+	SellerName     string `json:"seller_name"`
+	Assigned       int32  `json:"assigned"`
+	Sold           int64  `json:"sold"`
+	Discounted     int32  `json:"discounted"`
+	DiscountedSold int64  `json:"discounted_sold"`
 }
 
 // Tablero de asignacion (C8): todas las coristas activas con su cupo y lo
 // vendido. "Vendido" = tickets vivos de sus ventas no-cortesia: anular
-// devuelve el cupo automaticamente, sin contador desnormalizado.
+// devuelve el cupo automaticamente, sin contador desnormalizado. Las entradas
+// con 50% van aparte: assigned/sold son las comunes, discounted/
+// discounted_sold las de 50% que le dio direccion.
 func (q *Queries) FunctionAllocationBoard(ctx context.Context, arg FunctionAllocationBoardParams) ([]FunctionAllocationBoardRow, error) {
 	rows, err := q.db.Query(ctx, functionAllocationBoard, arg.FunctionID, arg.OrganizationID)
 	if err != nil {
@@ -128,6 +136,8 @@ func (q *Queries) FunctionAllocationBoard(ctx context.Context, arg FunctionAlloc
 			&i.SellerName,
 			&i.Assigned,
 			&i.Sold,
+			&i.Discounted,
+			&i.DiscountedSold,
 		); err != nil {
 			return nil, err
 		}
@@ -140,7 +150,7 @@ func (q *Queries) FunctionAllocationBoard(ctx context.Context, arg FunctionAlloc
 }
 
 const getAllocationQty = `-- name: GetAllocationQty :one
-SELECT a.quantity FROM allocations a
+SELECT a.quantity, a.discounted FROM allocations a
 JOIN functions f ON f.id = a.function_id
 JOIN seasons se ON se.id = f.season_id
 JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
@@ -157,19 +167,25 @@ type GetAllocationQtyParams struct {
 	OrganizationID int64 `json:"organization_id"`
 }
 
+type GetAllocationQtyRow struct {
+	Quantity   int32 `json:"quantity"`
+	Discounted int32 `json:"discounted"`
+}
+
 // Solo cuenta si la persona entra en el reparto de esa funcion: un cupo de
 // un rol que se saco del reparto no habilita a vender.
-func (q *Queries) GetAllocationQty(ctx context.Context, arg GetAllocationQtyParams) (int32, error) {
+func (q *Queries) GetAllocationQty(ctx context.Context, arg GetAllocationQtyParams) (GetAllocationQtyRow, error) {
 	row := q.db.QueryRow(ctx, getAllocationQty, arg.UserID, arg.FunctionID, arg.OrganizationID)
-	var quantity int32
-	err := row.Scan(&quantity)
-	return quantity, err
+	var i GetAllocationQtyRow
+	err := row.Scan(&i.Quantity, &i.Discounted)
+	return i, err
 }
 
 const getPublicTicket = `-- name: GetPublicTicket :one
 SELECT
   t.code,
   t.status,
+  t.discounted,
   s.buyer_name,
   s.quantity AS sale_quantity,
   s.is_comp,
@@ -189,6 +205,7 @@ WHERE t.code = $1::text
 type GetPublicTicketRow struct {
 	Code         string     `json:"code"`
 	Status       string     `json:"status"`
+	Discounted   bool       `json:"discounted"`
 	BuyerName    string     `json:"buyer_name"`
 	SaleQuantity int32      `json:"sale_quantity"`
 	IsComp       bool       `json:"is_comp"`
@@ -209,6 +226,7 @@ func (q *Queries) GetPublicTicket(ctx context.Context, code string) (GetPublicTi
 	err := row.Scan(
 		&i.Code,
 		&i.Status,
+		&i.Discounted,
 		&i.BuyerName,
 		&i.SaleQuantity,
 		&i.IsComp,
@@ -311,7 +329,11 @@ SELECT
   a.quantity AS assigned,
   (SELECT COUNT(*) FROM tickets t JOIN sales s ON t.sale_id = s.id
    WHERE s.seller_id = a.user_id AND s.function_id = a.function_id
-     AND NOT s.is_comp AND t.status <> 'void')::bigint AS sold
+     AND NOT s.is_comp AND NOT t.discounted AND t.status <> 'void')::bigint AS sold,
+  a.discounted,
+  (SELECT COUNT(*) FROM tickets t JOIN sales s ON t.sale_id = s.id
+   WHERE s.seller_id = a.user_id AND s.function_id = a.function_id
+     AND NOT s.is_comp AND t.discounted AND t.status <> 'void')::bigint AS discounted_sold
 FROM allocations a
 JOIN functions f ON a.function_id = f.id
 JOIN seasons se ON se.id = f.season_id
@@ -329,12 +351,14 @@ type MyAllocationsParams struct {
 }
 
 type MyAllocationsRow struct {
-	FunctionID   int64     `json:"function_id"`
-	FunctionName *string   `json:"function_name"`
-	Venue        string    `json:"venue"`
-	StartsAt     time.Time `json:"starts_at"`
-	Assigned     int32     `json:"assigned"`
-	Sold         int64     `json:"sold"`
+	FunctionID     int64     `json:"function_id"`
+	FunctionName   *string   `json:"function_name"`
+	Venue          string    `json:"venue"`
+	StartsAt       time.Time `json:"starts_at"`
+	Assigned       int32     `json:"assigned"`
+	Sold           int64     `json:"sold"`
+	Discounted     int32     `json:"discounted"`
+	DiscountedSold int64     `json:"discounted_sold"`
 }
 
 // Cupo y avance de la corista logueada, por funcion (C8: /api/me/allocations).
@@ -354,6 +378,8 @@ func (q *Queries) MyAllocations(ctx context.Context, arg MyAllocationsParams) ([
 			&i.StartsAt,
 			&i.Assigned,
 			&i.Sold,
+			&i.Discounted,
+			&i.DiscountedSold,
 		); err != nil {
 			return nil, err
 		}
@@ -385,7 +411,10 @@ func (q *Queries) SetFunctionAllocationRoles(ctx context.Context, arg SetFunctio
 }
 
 const soldBySellerInFunction = `-- name: SoldBySellerInFunction :one
-SELECT COUNT(*) FROM tickets t
+SELECT
+  COUNT(*) FILTER (WHERE NOT t.discounted)::bigint AS regular,
+  COUNT(*) FILTER (WHERE t.discounted)::bigint AS discounted
+FROM tickets t
 JOIN sales s ON t.sale_id = s.id
 JOIN functions f ON f.id = s.function_id
 JOIN seasons se ON se.id = f.season_id
@@ -402,16 +431,22 @@ type SoldBySellerInFunctionParams struct {
 	OrganizationID int64 `json:"organization_id"`
 }
 
-// Base del cupo consumido: tickets vivos de ventas no-cortesia.
-func (q *Queries) SoldBySellerInFunction(ctx context.Context, arg SoldBySellerInFunctionParams) (int64, error) {
+type SoldBySellerInFunctionRow struct {
+	Regular    int64 `json:"regular"`
+	Discounted int64 `json:"discounted"`
+}
+
+// Base del cupo consumido: tickets vivos de ventas no-cortesia, las comunes
+// y las de 50% por separado (cada una gasta su propio cupo).
+func (q *Queries) SoldBySellerInFunction(ctx context.Context, arg SoldBySellerInFunctionParams) (SoldBySellerInFunctionRow, error) {
 	row := q.db.QueryRow(ctx, soldBySellerInFunction, arg.SellerID, arg.FunctionID, arg.OrganizationID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	var i SoldBySellerInFunctionRow
+	err := row.Scan(&i.Regular, &i.Discounted)
+	return i, err
 }
 
 const sumAllocations = `-- name: SumAllocations :one
-SELECT COALESCE(SUM(a.quantity), 0)::bigint
+SELECT COALESCE(SUM(a.quantity + a.discounted), 0)::bigint
 FROM allocations a
 JOIN functions f ON f.id = a.function_id
 JOIN seasons se ON se.id = f.season_id
@@ -441,21 +476,22 @@ func (q *Queries) SumAllocations(ctx context.Context, arg SumAllocationsParams) 
 
 const upsertAllocation = `-- name: UpsertAllocation :one
 
-INSERT INTO allocations (user_id, function_id, quantity)
-SELECT u.id, f.id, $1::integer
+INSERT INTO allocations (user_id, function_id, quantity, discounted)
+SELECT u.id, f.id, $1::integer, $2::integer
 FROM users u, functions f
 JOIN seasons se ON se.id = f.season_id
-WHERE u.id = $2::bigint
-  AND f.id = $3::bigint
-  AND u.organization_id = $4::bigint
-  AND se.organization_id = $4::bigint
+WHERE u.id = $3::bigint
+  AND f.id = $4::bigint
+  AND u.organization_id = $5::bigint
+  AND se.organization_id = $5::bigint
 ON CONFLICT (user_id, function_id)
-DO UPDATE SET quantity = EXCLUDED.quantity
-RETURNING id, user_id, function_id, quantity, created_at
+DO UPDATE SET quantity = EXCLUDED.quantity, discounted = EXCLUDED.discounted
+RETURNING id, user_id, function_id, quantity, created_at, discounted
 `
 
 type UpsertAllocationParams struct {
 	Quantity       int32 `json:"quantity"`
+	Discounted     int32 `json:"discounted"`
 	UserID         int64 `json:"user_id"`
 	FunctionID     int64 `json:"function_id"`
 	OrganizationID int64 `json:"organization_id"`
@@ -468,6 +504,7 @@ type UpsertAllocationParams struct {
 func (q *Queries) UpsertAllocation(ctx context.Context, arg UpsertAllocationParams) (Allocation, error) {
 	row := q.db.QueryRow(ctx, upsertAllocation,
 		arg.Quantity,
+		arg.Discounted,
 		arg.UserID,
 		arg.FunctionID,
 		arg.OrganizationID,
@@ -479,6 +516,7 @@ func (q *Queries) UpsertAllocation(ctx context.Context, arg UpsertAllocationPara
 		&i.FunctionID,
 		&i.Quantity,
 		&i.CreatedAt,
+		&i.Discounted,
 	)
 	return i, err
 }

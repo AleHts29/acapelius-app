@@ -57,7 +57,7 @@ function QRBox({
   total,
   shareable,
 }: {
-  ticket: Pick<PublicTicket, 'code' | 'status' | 'payload'>
+  ticket: Pick<PublicTicket, 'code' | 'status' | 'payload' | 'discounted'>
   index: number
   total: number
   shareable: boolean
@@ -71,6 +71,7 @@ function QRBox({
       )}
       <p className="qrbox__label">
         Entrada {index} de {total}
+        {ticket.discounted && ' · con 50%'}
         {ticket.status === 'checked_in' && (
           <>
             {' · '}
@@ -241,7 +242,7 @@ export function SingleTicketPage() {
       ) : (
         <>
           <QRBox
-            ticket={{ code: data.code, status: data.status, payload: data.payload }}
+            ticket={{ code: data.code, status: data.status, payload: data.payload, discounted: data.discounted }}
             index={data.ticket_index}
             total={data.sale_quantity}
             shareable={false}

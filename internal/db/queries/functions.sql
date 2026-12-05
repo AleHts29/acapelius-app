@@ -33,7 +33,7 @@ SELECT
    JOIN sales s ON t.sale_id = s.id
    WHERE s.function_id = f.id)::bigint AS entered,
   -- Cupo repartido entre coristas que siguen en la temporada de esta funcion.
-  (SELECT COALESCE(SUM(a.quantity), 0) FROM allocations a
+  (SELECT COALESCE(SUM(a.quantity + a.discounted), 0) FROM allocations a
    JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
    WHERE a.function_id = f.id AND m.left_at IS NULL
      AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id))::bigint AS assigned,

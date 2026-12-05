@@ -64,7 +64,8 @@ SELECT
   s.id AS sale_id,
   s.buyer_name,
   u.name AS seller_name,
-  s.is_comp
+  s.is_comp,
+  t.discounted
 FROM tickets t
 JOIN sales s ON t.sale_id = s.id
 JOIN users u ON s.seller_id = u.id

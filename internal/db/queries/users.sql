@@ -212,7 +212,7 @@ SELECT
      JOIN functions f ON sa.function_id = f.id
    WHERE sa.seller_id = u.id AND f.season_id = m.season_id
      AND NOT sa.is_comp AND t.status <> 'void')::bigint AS tickets_sold,
-  (SELECT COALESCE(SUM(a.quantity), 0) FROM allocations a
+  (SELECT COALESCE(SUM(a.quantity + a.discounted), 0) FROM allocations a
      JOIN functions f ON a.function_id = f.id
    WHERE a.user_id = u.id AND f.season_id = m.season_id)::bigint AS assigned,
   -- Lo cobrado menos lo rendido: lo que todavia tiene en la mano.

@@ -35,6 +35,8 @@ var (
 	ErrBuyerNameRequired    = errors.New("el nombre del comprador es obligatorio")
 	ErrBuyerEmailRequired   = errors.New("falta el mail de quien compra: ahí le llega el QR")
 	ErrQuantityInvalid      = errors.New("la cantidad tiene que ser mayor a cero")
+	ErrDiscountedInvalid    = errors.New("las entradas con 50% no pueden ser más que las entradas")
+	ErrDiscountedComp       = errors.New("una cortesía no lleva entradas con 50%")
 	ErrCapacityExceeded     = errors.New("no queda cupo suficiente en esta funcion")
 	ErrSaleNotFound         = errors.New("la venta no existe")
 	ErrTicketNotFound       = errors.New("la entrada no existe")
@@ -65,12 +67,31 @@ func ValidateNewSale(buyerName, buyerEmail string, quantity int32) error {
 }
 
 // SaleAmount calcula el monto congelado de la venta: precio vigente por
-// cantidad, o cero para una cortesia.
-func SaleAmount(priceCents int64, quantity int32, isComp bool) int64 {
+// cantidad, con discounted de esas a mitad de precio, o cero para una
+// cortesia.
+func SaleAmount(priceCents int64, quantity, discounted int32, isComp bool) int64 {
 	if isComp {
 		return 0
 	}
-	return priceCents * int64(quantity)
+	return priceCents*int64(quantity-discounted) + DiscountedPrice(priceCents)*int64(discounted)
+}
+
+// DiscountedPrice: lo que vale una entrada con 50%. Con centavos impares se
+// redondea para abajo, a favor de quien compra.
+func DiscountedPrice(priceCents int64) int64 {
+	return priceCents / 2
+}
+
+// ValidateDiscounted: cuantas de la venta van con 50%. No puede ser mas que
+// las entradas, y una cortesia no tiene precio que descontar.
+func ValidateDiscounted(quantity, discounted int32, isComp bool) error {
+	if discounted < 0 || discounted > quantity {
+		return ErrDiscountedInvalid
+	}
+	if discounted > 0 && isComp {
+		return ErrDiscountedComp
+	}
+	return nil
 }
 
 // FitsCapacity decide si una venta nueva entra en el cupo de la funcion.

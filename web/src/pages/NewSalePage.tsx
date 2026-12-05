@@ -49,6 +49,8 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
   const [buyerEmail, setBuyerEmail] = useState('')
   const [buyerPhone, setBuyerPhone] = useState('')
   const [quantity, setQuantity] = useState(1)
+  // De esas, cuántas con 50%: la corista, sólo las que le dio dirección.
+  const [medias, setMedias] = useState(0)
   const [isComp, setIsComp] = useState(false)
   // Sobre cupo (C21): con la función agotada, dirección vende igual.
   const [sobreCupo, setSobreCupo] = useState(false)
@@ -124,13 +126,13 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
       buyer_email: buyerEmail.trim(),
       buyer_phone: buyerPhone.trim() || undefined,
       quantity,
+      discounted: mediasVenta || undefined,
       is_comp: isComp || undefined,
       over_capacity: sobre || undefined,
     })
   }
 
   const selectedFunction = functions.data?.functions.find((f) => f.id === Number(functionId))
-  const total = selectedFunction ? selectedFunction.price_cents * quantity : 0
 
   const allocationFor = (fnId: number) =>
     myAllocations.data?.allocations.find((a) => a.function_id === fnId)
@@ -142,16 +144,27 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
   const sobre = isAdmin && agotada && sobreCupo
   // Tope del stepper: cupo personal (corista, salvo cortesia) y capacity.
   // Sobre cupo no tiene tope de la función: lo decide dirección.
+  // Entradas con 50%: dirección las vende cuando quiere; la corista, sólo las
+  // que dirección le dio para esta función. Las cortesías no llevan precio.
+  const mediasQueLeQuedan = selectedAllocation?.discounted_remaining ?? 0
+  const puedeMedias = selectedFunction !== undefined && !isComp && (isAdmin || mediasQueLeQuedan > 0)
   const maxQty = sobre
     ? 50
     : selectedFunction
     ? isAdmin || isComp
       ? remainingCapacity
-      : Math.min(selectedAllocation?.remaining ?? 0, remainingCapacity ?? 0)
+      : Math.min((selectedAllocation?.remaining ?? 0) + mediasQueLeQuedan, remainingCapacity ?? 0)
     : undefined
   const quotaLimited =
     !isAdmin && !isComp && selectedAllocation !== undefined &&
-    (selectedAllocation.remaining ?? 0) <= (remainingCapacity ?? Infinity)
+    (selectedAllocation.remaining ?? 0) + mediasQueLeQuedan <= (remainingCapacity ?? Infinity)
+  // Pasada su cuota común, las que siguen tienen que ser de las con 50%.
+  const minMedias = isAdmin ? 0 : Math.max(quantity - (selectedAllocation?.remaining ?? 0), 0)
+  const maxMedias = isAdmin ? quantity : Math.min(quantity, mediasQueLeQuedan)
+  const mediasVenta = puedeMedias ? Math.min(Math.max(medias, minMedias), maxMedias) : 0
+  const precio = selectedFunction?.price_cents ?? 0
+  const precioMedia = Math.floor(precio / 2)
+  const total = precio * (quantity - mediasVenta) + precioMedia * mediasVenta
 
   // Se busca por mail si ya parece completo, si no por nombre, y recién cuando
   // se deja de escribir. Coincide sólo con el mismo mail o el mismo nombre.
@@ -178,6 +191,7 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
     setBuyerEmail('')
     setBuyerPhone('')
     setQuantity(1)
+    setMedias(0)
     setIsComp(false)
     setDescartadas([])
   }
@@ -276,7 +290,7 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
           datos={buyerName.trim() ? `Para ${buyerName.trim()}` : 'Para…'}
           talon={
             <TalonCifra
-              label={`${quantity} ${quantity === 1 ? 'entrada' : 'entradas'}`}
+              label={`${quantity} ${quantity === 1 ? 'entrada' : 'entradas'}${mediasVenta > 0 ? ` · ${mediasVenta} −50%` : ''}`}
               valor={isComp ? 'Cortesía' : formatMoney(total)}
             />
           }
@@ -305,7 +319,10 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
                       // El cupo que le queda a la corista es lo que decide si
                       // puede vender: va como contexto de cada opción, no
                       // escondido detrás de un "disabled" sin explicación.
-                      hint: isAdmin ? cuando : `${cuando} · te quedan ${cupo?.remaining ?? 0} de ${cupo?.assigned ?? 0}`,
+                      hint: isAdmin
+                        ? cuando
+                        : `${cuando} · te quedan ${cupo?.remaining ?? 0} de ${cupo?.assigned ?? 0}` +
+                          (cupo?.discounted_remaining ? ` · ${cupo.discounted_remaining} con 50%` : ''),
                       disabled: !isAdmin && !cupo,
                       disabledReason: `${cuando} · dirección todavía no te asignó cupo`,
                       onSelect: () => setFunctionId(String(fn.id)),
@@ -318,6 +335,7 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
           {!isAdmin && selectedAllocation && !isComp && (
             <p className="rs" style={{ margin: '6px 0 0' }}>
               Te quedan {selectedAllocation.remaining} de {selectedAllocation.assigned} para esta función
+              {mediasQueLeQuedan > 0 && ` · y ${mediasQueLeQuedan} con 50% que te dio dirección`}
             </p>
           )}
         </div>
@@ -399,6 +417,44 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
               </div>
             </div>
           </div>
+          {puedeMedias && (
+            <div className="card venta-medias">
+              <div>
+                <span className="venta-medias__t">De esas, con 50%</span>
+                <span className="rs">
+                  {formatMoney(precioMedia)} cada una
+                  {!isAdmin && ` · te ${mediasQueLeQuedan === 1 ? 'queda' : 'quedan'} ${mediasQueLeQuedan} de dirección`}
+                </span>
+              </div>
+              <Stepper
+                value={mediasVenta}
+                onChange={setMedias}
+                min={minMedias}
+                max={maxMedias}
+                maxReason={
+                  maxMedias === quantity ? 'No pueden ser más que las entradas.' : 'No te quedan más con 50%: te las da dirección.'
+                }
+              />
+            </div>
+          )}
+          {mediasVenta > 0 && (
+            <div className="dl" style={{ marginTop: 'var(--s1)' }}>
+              {quantity - mediasVenta > 0 && (
+                <div className="dl__r">
+                  <span className="dl__k">
+                    {quantity - mediasVenta} × {formatMoney(precio)}
+                  </span>
+                  <span className="dl__v">{formatMoney(precio * (quantity - mediasVenta))}</span>
+                </div>
+              )}
+              <div className="dl__r">
+                <span className="dl__k">
+                  {mediasVenta} con 50% × {formatMoney(precioMedia)}
+                </span>
+                <span className="dl__v">{formatMoney(precioMedia * mediasVenta)}</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {isAdmin && agotada && (

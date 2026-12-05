@@ -30,11 +30,34 @@ func TestValidateNewSale(t *testing.T) {
 func TestSaleAmount(t *testing.T) {
 	t.Parallel()
 
-	if got := domain.SaleAmount(800000, 3, false); got != 2400000 {
+	if got := domain.SaleAmount(800000, 3, 0, false); got != 2400000 {
 		t.Fatalf("3 entradas de $8000 = %d", got)
 	}
-	if got := domain.SaleAmount(800000, 2, true); got != 0 {
+	if got := domain.SaleAmount(800000, 2, 0, true); got != 0 {
 		t.Fatalf("una cortesia siempre vale 0, dio %d", got)
+	}
+	if got := domain.SaleAmount(800000, 2, 1, false); got != 1200000 {
+		t.Fatalf("una entera y una con 50%% = $12000, dio %d", got)
+	}
+	if got := domain.SaleAmount(800001, 1, 1, false); got != 400000 {
+		t.Fatalf("con centavos impares redondea para abajo, dio %d", got)
+	}
+}
+
+func TestValidateDiscounted(t *testing.T) {
+	t.Parallel()
+
+	if err := domain.ValidateDiscounted(2, 1, false); err != nil {
+		t.Fatalf("1 de 2 con 50%%: %v", err)
+	}
+	if err := domain.ValidateDiscounted(2, 3, false); !errors.Is(err, domain.ErrDiscountedInvalid) {
+		t.Fatalf("mas con 50%% que entradas: %v", err)
+	}
+	if err := domain.ValidateDiscounted(2, -1, false); !errors.Is(err, domain.ErrDiscountedInvalid) {
+		t.Fatalf("negativo: %v", err)
+	}
+	if err := domain.ValidateDiscounted(2, 1, true); !errors.Is(err, domain.ErrDiscountedComp) {
+		t.Fatalf("cortesia con 50%%: %v", err)
 	}
 }
 

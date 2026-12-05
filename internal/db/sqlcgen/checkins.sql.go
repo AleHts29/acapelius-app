@@ -96,7 +96,8 @@ SELECT
   s.id AS sale_id,
   s.buyer_name,
   u.name AS seller_name,
-  s.is_comp
+  s.is_comp,
+  t.discounted
 FROM tickets t
 JOIN sales s ON t.sale_id = s.id
 JOIN users u ON s.seller_id = u.id
@@ -119,6 +120,7 @@ type DoorSnapshotTicketsRow struct {
 	BuyerName  string `json:"buyer_name"`
 	SellerName string `json:"seller_name"`
 	IsComp     bool   `json:"is_comp"`
+	Discounted bool   `json:"discounted"`
 }
 
 // Todo lo que la puerta necesita de cada ticket. Sin montos ni contacto:
@@ -139,6 +141,7 @@ func (q *Queries) DoorSnapshotTickets(ctx context.Context, arg DoorSnapshotTicke
 			&i.BuyerName,
 			&i.SellerName,
 			&i.IsComp,
+			&i.Discounted,
 		); err != nil {
 			return nil, err
 		}

@@ -207,6 +207,12 @@ export interface FuncionMensaje {
   maps_url?: string | null
 }
 
+
+/** "2 entradas" o "2 entradas · 1 con 50%". */
+export function cuantasEntradas(cantidad: number, conDescuento = 0): string {
+  const base = `${cantidad} ${cantidad === 1 ? 'entrada' : 'entradas'}`
+  return conDescuento > 0 ? `${base} · ${conDescuento} con 50%` : base
+}
 /**
  * El mensaje de WhatsApp con las entradas. WhatsApp no deja ponerle nombre a
  * un link, así que cada link va en su renglón con una etiqueta en negrita

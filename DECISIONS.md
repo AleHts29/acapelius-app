@@ -1807,3 +1807,22 @@ fecha de su función, como al buscar. La que se abre por defecto sigue siendo la
 próxima función. Con toda la temporada, el filtro "Corista" ofrece a quienes
 vendieron en la temporada (no hay un cupo que mirar), y "repartir" no aparece
 porque es de una función.
+
+## Entradas con 50% de descuento
+
+Sólo dirección crea entradas con 50%. Se las da a una corista puntual para una
+función, desde el reparto de cupos ("+ Darle entradas con 50%"), y ella las usa
+al vender: por ejemplo, una madre compra dos, la suya entera y la del hijo con
+50%. Dirección también las vende en sus propias ventas, sin que nadie se las dé.
+
+- Van **aparte del cupo** de la corista (10 entradas + 1 con 50%), pero ocupan
+  un lugar en la función: cuentan en lo repartido y en la capacidad.
+- Cada tipo gasta lo suyo: lo común del cupo y las con 50% de las que le dio
+  dirección. Como un cupo, no se pueden bajar por debajo de las que ya usó.
+- 50% fijo, redondeado para abajo si el precio tiene centavos impares. La
+  venta guarda el monto ya calculado y cuántas van con 50%; cada entrada sabe
+  si es con 50%. Una cortesía no lleva descuento.
+- La de 50% es la última de la venta. Se marca en el mail ("Entrada 2 de 2 · con
+  50%" y el desglose), en el link de las entradas, en la ficha y en la puerta,
+  para que quien controla sepa cuál es la del descuento.
+- "Sumar entradas" también acepta con 50%, con las mismas reglas.
