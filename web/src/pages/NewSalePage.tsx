@@ -54,6 +54,9 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
   const [isComp, setIsComp] = useState(false)
   // Sobre cupo (C21): con la función agotada, dirección vende igual.
   const [sobreCupo, setSobreCupo] = useState(false)
+  // Quedan lugares, pero están repartidos entre las coristas: el server
+  // frena la venta de dirección y se ofrece venderla sobre cupo.
+  const [repartida, setRepartida] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<CreatedSale | null>(null)
   // Ya compró para esta función: en vez de hacerle otra venta, sumarle a esa.
@@ -92,8 +95,10 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
       void queryClient.invalidateQueries({ queryKey: ['sales'] })
       void queryClient.invalidateQueries({ queryKey: ['home'] })
     },
-    onError: (err) =>
-      setError(err instanceof ApiError ? err.message : 'No se pudo registrar la venta.'),
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : 'No se pudo registrar la venta.')
+      if (isAdmin && err instanceof ApiError && err.code === 'no_capacity') setRepartida(true)
+    },
   })
 
   function handleSubmit(event: FormEvent) {
@@ -140,7 +145,7 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
   const remainingCapacity = selectedFunction
     ? Math.max(selectedFunction.capacity - selectedFunction.sold, 0)
     : undefined
-  const agotada = selectedFunction !== undefined && remainingCapacity === 0
+  const agotada = selectedFunction !== undefined && (remainingCapacity === 0 || repartida)
   const sobre = isAdmin && agotada && sobreCupo
   // Tope del stepper: cupo personal (corista, salvo cortesia) y capacity.
   // Sobre cupo no tiene tope de la función: lo decide dirección.
@@ -325,7 +330,10 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
                           (cupo?.discounted_remaining ? ` · ${cupo.discounted_remaining} con 50%` : ''),
                       disabled: !isAdmin && !cupo,
                       disabledReason: `${cuando} · dirección todavía no te asignó cupo`,
-                      onSelect: () => setFunctionId(String(fn.id)),
+                      onSelect: () => {
+                        setFunctionId(String(fn.id))
+                        setRepartida(false)
+                      },
                     }
                   }),
                 },
@@ -462,7 +470,9 @@ export function NewSalePage({ onDone }: { onDone?: () => void } = {}) {
             <p className="rs" style={{ margin: 0, whiteSpace: 'normal' }}>
               {sobre
                 ? `Va por encima de las ${selectedFunction?.capacity} entradas de la función: queda marcada como sobre cupo.`
-                : `La función está agotada (${selectedFunction?.sold} de ${selectedFunction?.capacity}). Si igual tiene que entrar alguien, vendela sobre cupo.`}
+                : repartida
+                  ? 'Los lugares que quedan ya son de las coristas. Si igual tiene que entrar alguien, vendela sobre cupo.'
+                  : `La función está agotada (${selectedFunction?.sold} de ${selectedFunction?.capacity}). Si igual tiene que entrar alguien, vendela sobre cupo.`}
             </p>
             <Button onClick={() => setSobreCupo(!sobreCupo)}>{sobre ? 'No vender sobre cupo' : 'Vender sobre cupo'}</Button>
           </div>

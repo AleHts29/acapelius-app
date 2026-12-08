@@ -228,11 +228,9 @@ SELECT
    JOIN tickets t ON c.ticket_id = t.id
    JOIN sales s ON t.sale_id = s.id
    WHERE s.function_id = f.id)::bigint AS entered,
-  -- Cupo repartido entre coristas que siguen en la temporada de esta funcion.
-  (SELECT COALESCE(SUM(a.quantity + a.discounted), 0) FROM allocations a
-   JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
-   WHERE a.function_id = f.id AND m.left_at IS NULL
-     AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id))::bigint AS assigned,
+  -- Lugares tomados: el reparto mas lo vendido por fuera (direccion,
+  -- cortesias). capacity - assigned es lo que queda sin repartir.
+  lugares_tomados(f.id)::bigint AS assigned,
   -- Cortesias emitidas. Es un conteo, no plata: en la puerta importa saber
   -- cuantos de los que vienen no pagaron entrada.
   (SELECT count(*) FROM tickets t JOIN sales s ON t.sale_id = s.id

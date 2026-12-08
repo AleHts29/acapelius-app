@@ -42,7 +42,7 @@ export function RepartirModal({
       }
     >
       {elegida ? (
-        <AllocationsEditor fn={{ id: elegida.id, capacity: elegida.capacity }} soloLectura={funcionTerminada(elegida.starts_at)} />
+        <AllocationsEditor fn={{ id: elegida.id }} soloLectura={funcionTerminada(elegida.starts_at)} />
       ) : funciones.length === 0 ? (
         <p className="rs">Esta temporada todavía no tiene funciones.</p>
       ) : (

@@ -60,7 +60,7 @@ func TestAceptacionFase2(t *testing.T) {
 	admin := loginAdmin(t, env)
 	fnID := setupCatalog(t, admin, 5)
 	seller := createSellerClient(t, env, admin, "Carolina", "caro@acapelius.test")
-	assignQuota(t, admin, fnID, 2, 5)
+	assignQuota(t, admin, fnID, 2, 3) // los otros 2, para la cortesia de direccion
 
 	// 1. La vendedora registra una venta de 3 con email.
 	created := seller.post("/api/sales", map[string]any{
@@ -199,7 +199,8 @@ func TestPagosDeVenta(t *testing.T) {
 	admin := loginAdmin(t, env)
 	fnID := setupCatalog(t, admin, 10)
 	seller := createSellerClient(t, env, admin, "Carolina", "caro@acapelius.test")
-	assignQuota(t, admin, fnID, 2, 10)
+	// Queda un lugar sin repartir para la cortesia de mas abajo.
+	assignQuota(t, admin, fnID, 2, 9)
 
 	created := seller.post("/api/sales", map[string]any{
 		"function_id": fnID, "buyer_name": "Maria", "buyer_email": "comprador@prueba.test", "quantity": 2,
@@ -556,7 +557,6 @@ func TestVentaSobreCupo(t *testing.T) {
 	admin := loginAdmin(t, env)
 	fnID := setupCatalog(t, admin, 2)
 	corista := createSellerClient(t, env, admin, "Carolina", "caro@acapelius.test")
-	assignQuota(t, admin, fnID, 2, 2)
 
 	venta := func(c *testClient, cantidad int, sobre bool) apiResponse {
 		t.Helper()
@@ -568,6 +568,7 @@ func TestVentaSobreCupo(t *testing.T) {
 
 	// Con lugar, sobre cupo no corresponde.
 	assertErrorCode(t, venta(admin, 1, true), http.StatusConflict, "conflict")
+	assignQuota(t, admin, fnID, 2, 2)
 	assertStatus(t, venta(corista, 2, false), http.StatusCreated)
 
 	// Agotada: normal no entra, la corista no puede sobre cupo, direccion si.

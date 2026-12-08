@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -324,4 +325,58 @@ func TestRepartoPorRoles(t *testing.T) {
 	assertErrorCode(t, admin.do(http.MethodPut, rolesPath, map[string]any{"roles": []string{}}), http.StatusBadRequest, "validation_error")
 	assertErrorCode(t, admin.do(http.MethodPut, rolesPath, map[string]any{"roles": []string{"door"}}), http.StatusBadRequest, "validation_error")
 	assertErrorCode(t, carolina.do(http.MethodPut, rolesPath, map[string]any{"roles": []string{"seller"}}), http.StatusForbidden, "forbidden")
+}
+
+// TestRepartoCuentaLoVendidoPorFuera: lo que vende direccion ocupa lugar. Antes
+// el reparto solo se comparaba con la sala, asi que se podia repartir la sala
+// entera con ventas de direccion encima y la corista despues no tenia donde
+// vender su cupo.
+func TestRepartoCuentaLoVendidoPorFuera(t *testing.T) {
+	env := newTestEnv(t)
+	admin := loginAdmin(t, env)
+	fnID := setupCatalog(t, admin, 5)
+	corista := createSellerClient(t, env, admin, "Sofi", "sofi@acapelius.test") // user 2
+	function := fmt.Sprintf("/api/functions/%.0f", fnID)
+	venta := func(qty int, extra map[string]any) map[string]any {
+		body := map[string]any{"function_id": fnID, "buyer_name": "Ana", "buyer_email": "ana@prueba.test", "quantity": qty}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return body
+	}
+
+	// Direccion vende 2 de 5: a Sofi se le pueden dar 3, no 4.
+	assertStatus(t, admin.post("/api/sales", venta(2, nil)), http.StatusCreated)
+	exceeded := admin.do(http.MethodPut, function+"/allocations",
+		map[string]any{"allocations": []map[string]any{{"user_id": 2, "quantity": 4}}})
+	assertErrorCode(t, exceeded, http.StatusConflict, "allocation_exceeded")
+	if msg := exceeded.Body["error"].(map[string]any)["message"].(string); !strings.Contains(msg, "Faltan 1 lugares") {
+		t.Fatalf("el error dice cuanto falta: %q", msg)
+	}
+	assignQuota(t, admin, fnID, 2, 3)
+	if board := admin.get(function + "/allocations").Body; board["sold_outside"] != float64(2) {
+		t.Fatalf("el tablero muestra lo vendido por fuera: %v", board["sold_outside"])
+	}
+	// Y las pantallas no la muestran "sin repartir": 2 vendidas + 3 de Sofi.
+	fn := admin.get("/api/functions?season_id=1").Body["functions"].([]any)[0].(map[string]any)
+	if fn["assigned"] != float64(5) {
+		t.Fatalf("lugares tomados 5: %v", fn["assigned"])
+	}
+
+	// Con todo repartido, direccion no se come el lugar de Sofi...
+	assertErrorCode(t, admin.post("/api/sales", venta(1, nil)), http.StatusConflict, "no_capacity")
+	// ...salvo que lo venda sobre cupo, a sabiendas.
+	assertStatus(t, admin.post("/api/sales", venta(1, map[string]any{"over_capacity": true})), http.StatusCreated)
+
+	// Ahora faltan lugares: no se puede dar mas, pero si bajar.
+	assertErrorCode(t, admin.do(http.MethodPut, function+"/allocations",
+		map[string]any{"allocations": []map[string]any{{"user_id": 2, "quantity": 3, "discounted": 1}}}),
+		http.StatusConflict, "allocation_exceeded")
+	assignQuota(t, admin, fnID, 2, 3)
+
+	// Sofi vende 2 y para la tercera no hay sala: hay que ampliar.
+	assertStatus(t, corista.post("/api/sales", venta(2, nil)), http.StatusCreated)
+	assertErrorCode(t, corista.post("/api/sales", venta(1, nil)), http.StatusConflict, "conflict")
+	assertStatus(t, admin.do(http.MethodPatch, function, map[string]any{"capacity": 6}), http.StatusOK)
+	assertStatus(t, corista.post("/api/sales", venta(1, nil)), http.StatusCreated)
 }

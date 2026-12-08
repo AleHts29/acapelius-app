@@ -149,6 +149,64 @@ func (q *Queries) FunctionAllocationBoard(ctx context.Context, arg FunctionAlloc
 	return items, nil
 }
 
+const functionSeats = `-- name: FunctionSeats :one
+WITH reparto AS (
+  SELECT a.user_id, a.quantity, a.discounted
+  FROM allocations a
+  JOIN functions f ON f.id = a.function_id
+  JOIN seasons se ON se.id = f.season_id
+  JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
+  WHERE a.function_id = $1::bigint
+    AND se.organization_id = $2::bigint
+    AND m.left_at IS NULL
+    AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id)
+),
+vivas AS (
+  SELECT s.seller_id, s.is_comp, t.discounted
+  FROM tickets t
+  JOIN sales s ON t.sale_id = s.id
+  JOIN functions f ON f.id = s.function_id
+  JOIN seasons se ON se.id = f.season_id
+  WHERE s.function_id = $1::bigint
+    AND se.organization_id = $2::bigint
+    AND t.status <> 'void'
+),
+por_persona AS (
+  SELECT r.quantity, r.discounted,
+    (SELECT count(*) FROM vivas v WHERE v.seller_id = r.user_id AND NOT v.is_comp AND NOT v.discounted) AS sold,
+    (SELECT count(*) FROM vivas v WHERE v.seller_id = r.user_id AND NOT v.is_comp AND v.discounted) AS discounted_sold
+  FROM reparto r
+)
+SELECT
+  (SELECT count(*) FROM vivas)::bigint AS active,
+  COALESCE((SELECT SUM(p.sold + p.discounted_sold) FROM por_persona p), 0)::bigint AS reparto_sold,
+  COALESCE((SELECT SUM(GREATEST(p.quantity, p.sold) + GREATEST(p.discounted, p.discounted_sold)) FROM por_persona p), 0)::bigint AS assigned
+`
+
+type FunctionSeatsParams struct {
+	FunctionID     int64 `json:"function_id"`
+	OrganizationID int64 `json:"organization_id"`
+}
+
+type FunctionSeatsRow struct {
+	Active      int64 `json:"active"`
+	RepartoSold int64 `json:"reparto_sold"`
+	Assigned    int64 `json:"assigned"`
+}
+
+// Los lugares de una funcion, para que el reparto no prometa mas de lo que
+// hay. active: entradas vivas (todas ocupan lugar, cortesias incluidas).
+// reparto_sold: de esas, las que cada persona del reparto vendio contra su
+// cupo. assigned: lo que el reparto tiene tomado, sin bajar de lo vendido.
+// Lo vendido por fuera del reparto (direccion, cortesias) es active -
+// reparto_sold, y la funcion tiene comprometidos eso + assigned.
+func (q *Queries) FunctionSeats(ctx context.Context, arg FunctionSeatsParams) (FunctionSeatsRow, error) {
+	row := q.db.QueryRow(ctx, functionSeats, arg.FunctionID, arg.OrganizationID)
+	var i FunctionSeatsRow
+	err := row.Scan(&i.Active, &i.RepartoSold, &i.Assigned)
+	return i, err
+}
+
 const getAllocationQty = `-- name: GetAllocationQty :one
 SELECT a.quantity, a.discounted FROM allocations a
 JOIN functions f ON f.id = a.function_id

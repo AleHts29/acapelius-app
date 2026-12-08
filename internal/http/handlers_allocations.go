@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -112,9 +113,18 @@ func (s *Server) handleFunctionAllocationBoard(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	seats, err := s.lugares(r.Context(), s.queries, function)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"capacity":       function.Capacity,
 		"total_assigned": totalAssigned,
+		// Lugares que ya no se pueden repartir: lo vendido por fuera del
+		// reparto (direccion, cortesias).
+		"sold_outside": seats.Outside(),
 		"allocations":    rows,
 		"roles":          rolesDelReparto(function.AllocationRoles, opciones),
 		"role_options":   opciones,
@@ -300,10 +310,39 @@ func funcionTerminada(startsAt, ahora time.Time) bool {
 	return startsAt.Before(ahora.Add(-3 * time.Hour))
 }
 
+// lugares: los lugares de la funcion vistos desde el reparto (ver
+// domain.Seats). Dentro de una transaccion con la funcion lockeada.
+func (s *Server) lugares(ctx context.Context, q *sqlcgen.Queries, function sqlcgen.Function) (domain.Seats, error) {
+	row, err := q.FunctionSeats(ctx, sqlcgen.FunctionSeatsParams{FunctionID: function.ID, OrganizationID: s.org(ctx)})
+	if err != nil {
+		return domain.Seats{}, err
+	}
+	return domain.Seats{
+		Capacity:    int64(function.Capacity),
+		Active:      row.Active,
+		RepartoSold: row.RepartoSold,
+		Assigned:    row.Assigned,
+	}, nil
+}
+
+// noEntraElReparto: el mensaje cuando el reparto promete mas lugares de los
+// que hay. Lo vendido por fuera se nombra porque es lo que no se ve en el
+// tablero.
+func noEntraElReparto(seats domain.Seats) string {
+	if seats.Outside() == 0 {
+		return fmt.Sprintf("Las asignaciones suman %d y el cupo de la función es %d.", seats.Assigned, seats.Capacity)
+	}
+	return fmt.Sprintf("No entra: la sala es de %d, ya hay %d vendidas por fuera del reparto y el reparto suma %d. Faltan %d lugares.",
+		seats.Capacity, seats.Outside(), seats.Assigned, seats.Missing())
+}
+
 // handlePutAllocations: PUT /api/functions/{id}/allocations — upsert batch
 // con los invariantes del modo estricto, validados en transaccion con la
 // funcion lockeada (la misma serializacion que usa el capacity de ventas):
-//  1. SUM(allocations) <= capacity                (allocation_exceeded)
+//  1. lo vendido por fuera del reparto + SUM(allocations) <= capacity
+//     (allocation_exceeded): si direccion ya vendio 20 de 100, a las coristas
+//     se les pueden dar 80, no 100. Si la funcion ya estaba pasada, se
+//     acepta cualquier cambio que no la empeore, asi se puede ir bajando.
 //  2. cada cupo >= lo ya vendido por esa corista  (allocation_below_sold)
 //
 // Las entradas con 50% cuentan en los dos: ocupan lugar en la funcion y no
@@ -351,6 +390,12 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 	if funcionTerminada(function.StartsAt, time.Now()) {
 		httpx.Error(w, http.StatusConflict, httpx.CodeConflict,
 			"Esa función ya pasó: no se pueden cambiar sus cupos.")
+		return
+	}
+
+	before, err := s.lugares(ctx, q, function)
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
 
@@ -428,15 +473,14 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	totalAssigned, err := q.SumAllocations(ctx, sqlcgen.SumAllocationsParams{FunctionID: functionID, OrganizationID: s.org(ctx)})
+	after, err := s.lugares(ctx, q, function)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	if totalAssigned > int64(function.Capacity) {
+	if domain.Worsens(before, after) {
 		// El rollback del defer descarta el batch completo.
-		httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded,
-			fmt.Sprintf("Las asignaciones suman %d y el cupo de la función es %d.", totalAssigned, function.Capacity))
+		httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded, noEntraElReparto(after))
 		return
 	}
 
@@ -446,8 +490,8 @@ func (s *Server) handlePutAllocations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"total_assigned": totalAssigned,
-		"remaining":      int64(function.Capacity) - totalAssigned,
+		"total_assigned": after.Assigned,
+		"remaining":      after.Capacity - after.Committed(),
 	})
 }
 

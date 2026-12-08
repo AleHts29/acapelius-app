@@ -187,8 +187,9 @@ func (s *Server) handleUpdateFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// El cupo no puede quedar por debajo de lo ya vendido, ni de la suma de
-	// asignaciones vigentes (invariante 1 de C8): primero se bajan cupos.
+	// El cupo no puede quedar por debajo de lo ya vendido, ni de lo vendido
+	// por fuera mas las asignaciones vigentes (invariante 1 de C8): primero
+	// se bajan cupos.
 	if capacity < current.Capacity {
 		active, err := s.queries.CountActiveTickets(r.Context(), sqlcgen.CountActiveTicketsParams{FunctionID: id, OrganizationID: s.org(r.Context())})
 		if err != nil {
@@ -200,14 +201,14 @@ func (s *Server) handleUpdateFunction(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("Ya hay %d entradas emitidas: el cupo no puede ser menor.", active))
 			return
 		}
-		assigned, err := s.queries.SumAllocations(r.Context(), sqlcgen.SumAllocationsParams{FunctionID: id, OrganizationID: s.org(r.Context())})
+		seats, err := s.lugares(r.Context(), s.queries, current)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
-		if int64(capacity) < assigned {
+		if int64(capacity) < seats.Committed() {
 			httpx.Error(w, http.StatusConflict, httpx.CodeAllocationExceeded,
-				fmt.Sprintf("Hay %d entradas asignadas a coristas: bajá las asignaciones antes de reducir el cupo.", assigned))
+				fmt.Sprintf("Entre lo vendido y lo asignado a coristas hay %d lugares tomados: bajá las asignaciones antes de reducir el cupo.", seats.Committed()))
 			return
 		}
 	}

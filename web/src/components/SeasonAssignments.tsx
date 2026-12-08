@@ -100,7 +100,7 @@ export function SeasonAssignments({ funciones }: { funciones: FunctionSummary[] 
             </p>
             <AllocationsEditor
               key={elegida.id}
-              fn={{ id: elegida.id, capacity: elegida.capacity }}
+              fn={{ id: elegida.id }}
               soloLectura={funcionTerminada(elegida.starts_at)}
               onCambios={setHayCambios}
             />

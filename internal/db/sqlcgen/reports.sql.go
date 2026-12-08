@@ -219,17 +219,13 @@ SELECT
   f.venue,
   f.starts_at,
   f.capacity,
-  COALESCE(SUM(a.quantity + a.discounted) FILTER (WHERE m.id IS NOT NULL), 0)::bigint AS assigned
+  lugares_tomados(f.id)::bigint AS assigned
 FROM functions f
 JOIN seasons se ON se.id = f.season_id
-LEFT JOIN allocations a ON a.function_id = f.id
-LEFT JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
-  AND m.left_at IS NULL AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id)
 WHERE f.season_id = $1::bigint
   AND se.organization_id = $2::bigint
   AND f.starts_at > now()
-GROUP BY f.id
-HAVING f.capacity > COALESCE(SUM(a.quantity + a.discounted) FILTER (WHERE m.id IS NOT NULL), 0)
+  AND f.capacity > lugares_tomados(f.id)
 ORDER BY f.starts_at
 `
 
@@ -248,6 +244,8 @@ type AttentionUnassignedRow struct {
 }
 
 // Funciones que todavia no pasaron con entradas sin repartir entre coristas.
+// "assigned" son los lugares tomados: lo vendido por direccion tampoco se
+// reparte.
 func (q *Queries) AttentionUnassigned(ctx context.Context, arg AttentionUnassignedParams) ([]AttentionUnassignedRow, error) {
 	rows, err := q.db.Query(ctx, attentionUnassigned, arg.SeasonID, arg.OrganizationID)
 	if err != nil {
@@ -404,10 +402,8 @@ SELECT
    WHERE s.function_id = f.id AND t.status <> 'void')::bigint AS sold,
   (SELECT COALESCE(SUM(s.paid_cents), 0) FROM sales s
    WHERE s.function_id = f.id AND NOT s.is_comp AND s.voided_at IS NULL)::bigint AS collected_cents,
-  (SELECT COALESCE(SUM(a.quantity + a.discounted), 0) FROM allocations a
-   JOIN season_members m ON m.user_id = a.user_id AND m.season_id = f.season_id
-   WHERE a.function_id = f.id AND m.left_at IS NULL
-     AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id))::bigint AS assigned,
+  -- Lugares tomados: el reparto mas lo vendido por fuera del reparto.
+  lugares_tomados(f.id)::bigint AS assigned,
   -- Cortesias emitidas: no son plata, pero ocupan butaca.
   (SELECT count(*) FROM tickets t JOIN sales s ON t.sale_id = s.id
    WHERE s.function_id = f.id AND s.is_comp AND t.status <> 'void')::bigint AS comp_tickets,
@@ -934,12 +930,9 @@ SELECT
   (SELECT COALESCE(SUM(sa.paid_cents), 0) FROM sales sa
      JOIN functions f ON sa.function_id = f.id
    WHERE f.season_id = s.id AND NOT sa.is_comp AND sa.voided_at IS NULL)::bigint AS collected_cents,
-  -- Cupo repartido entre coristas activas: lo mismo que cuenta el tablero.
-  (SELECT COALESCE(SUM(a.quantity + a.discounted), 0) FROM allocations a
-     JOIN functions f ON a.function_id = f.id
-     JOIN season_members m ON m.user_id = a.user_id AND m.season_id = s.id
-   WHERE f.season_id = s.id AND m.left_at IS NULL
-     AND cupo_habilitado(f.allocation_roles, m.role, m.custom_role_id))::bigint AS assigned,
+  -- Lugares tomados (reparto + vendido por fuera): lo mismo que el tablero.
+  (SELECT COALESCE(SUM(lugares_tomados(f.id)), 0) FROM functions f
+   WHERE f.season_id = s.id)::bigint AS assigned,
   -- Coristas que efectivamente vendieron algo en la temporada.
   (SELECT count(DISTINCT sa.seller_id) FROM sales sa
      JOIN functions f ON sa.function_id = f.id

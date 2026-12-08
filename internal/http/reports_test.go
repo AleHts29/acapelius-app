@@ -23,8 +23,8 @@ func TestAceptacionFase5(t *testing.T) {
 	carolina := createSellerClient(t, env, admin, "Carolina", "caro@acapelius.test")
 	valeria := createSellerClient(t, env, admin, "Valeria", "vale@acapelius.test")
 	door := createDoorClient(t, env, admin)
-	assignQuota(t, admin, fnID, 2, 50)
-	assignQuota(t, admin, fnID, 3, 50)
+	assignQuota(t, admin, fnID, 2, 49) // queda lugar para las cortesias
+	assignQuota(t, admin, fnID, 3, 49)
 
 	// Carolina: 3 pagas + 2 pagas + 1 pendiente = 6 vendidas, $40.000 cobrado.
 	sale1 := carolina.post("/api/sales", map[string]any{

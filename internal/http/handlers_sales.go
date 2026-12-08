@@ -126,13 +126,6 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entra := domain.FitsCapacity(function.Capacity, active, req.Quantity)
-	// Sobre cupo es para cuando no entra: si hay lugar, se vende normal y no
-	// queda una venta marcada de mas.
-	if req.OverCapacity && entra {
-		httpx.Error(w, http.StatusConflict, httpx.CodeConflict,
-			"Todavía hay cupo para esta venta: hacela normal, sin sobre cupo.")
-		return
-	}
 	if !entra && !req.OverCapacity {
 		remaining := int64(function.Capacity) - active
 		if remaining < 0 {
@@ -140,6 +133,12 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.Error(w, http.StatusConflict, httpx.CodeConflict,
 			fmt.Sprintf("No queda cupo suficiente: quedan %d entradas.", remaining))
+		return
+	}
+
+	before, err := s.lugares(ctx, q, function)
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
 
@@ -179,6 +178,12 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	// Sobre cupo es para cuando no entra: si hay lugar, se vende normal y no
+	// queda una venta marcada de mas.
+	if !s.respetaElReparto(w, r, q, function, before, entra, req.OverCapacity,
+		"Todavía hay cupo para esta venta: hacela normal, sin sobre cupo.") {
+		return
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		httpx.Internal(w, r, err)
@@ -198,6 +203,33 @@ func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
 		PublicURL:   s.publicSaleURL(sale.Code),
 		EmailStatus: emailStatus,
 	})
+}
+
+// respetaElReparto: con las entradas ya creadas (en la transaccion), frena la
+// venta que se come lugares que el reparto le dio a las coristas. Si no, la
+// corista despues va a vender su cupo y no tiene donde. Una venta contra el
+// propio cupo no cambia lo comprometido, asi que esto en la practica frena a
+// direccion. `entra` dice si habia lugar fisico: sobre cupo solo vale cuando
+// no entra de ninguna de las dos formas. Si responde false ya escribio el
+// error y el rollback del defer descarta la venta.
+func (s *Server) respetaElReparto(w http.ResponseWriter, r *http.Request, q *sqlcgen.Queries, function sqlcgen.Function, before domain.Seats, entra, overCapacity bool, hayCupo string) bool {
+	after, err := s.lugares(r.Context(), q, function)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return false
+	}
+	tomaRepartidas := domain.Worsens(before, after)
+	if overCapacity && entra && !tomaRepartidas {
+		httpx.Error(w, http.StatusConflict, httpx.CodeConflict, hayCupo)
+		return false
+	}
+	if tomaRepartidas && !overCapacity {
+		libres := max(before.Capacity-before.Committed(), 0)
+		httpx.Error(w, http.StatusConflict, httpx.CodeNoCapacity,
+			fmt.Sprintf("Quedan %d lugares libres: el resto ya está repartido entre las coristas. Ampliá el cupo de la función o bajá alguna asignación.", libres))
+		return false
+	}
+	return true
 }
 
 // createTickets crea las entradas de una venta: primero las comunes y al final
@@ -346,11 +378,6 @@ func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entra := domain.FitsCapacity(function.Capacity, active, req.Quantity)
-	if req.OverCapacity && entra {
-		httpx.Error(w, http.StatusConflict, httpx.CodeConflict,
-			"Todavía hay cupo: sumalas normal, sin sobre cupo.")
-		return
-	}
 	if !entra && !req.OverCapacity {
 		remaining := int64(function.Capacity) - active
 		if remaining < 0 {
@@ -358,6 +385,12 @@ func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.Error(w, http.StatusConflict, httpx.CodeNoCapacity,
 			fmt.Sprintf("No queda cupo suficiente: quedan %d entradas.", remaining))
+		return
+	}
+
+	before, err := s.lugares(ctx, q, function)
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
 
@@ -382,6 +415,10 @@ func (s *Server) handleAddTickets(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := createTickets(ctx, q, sale.ID, req.Quantity, req.Discounted); err != nil {
 		httpx.Internal(w, r, err)
+		return
+	}
+	if !s.respetaElReparto(w, r, q, function, before, entra, req.OverCapacity,
+		"Todavía hay cupo: sumalas normal, sin sobre cupo.") {
 		return
 	}
 	// Si estaba paga, ahora debe lo de las nuevas.

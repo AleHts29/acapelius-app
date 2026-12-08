@@ -766,6 +766,8 @@ export const api = {
     request<{
       capacity: number
       total_assigned: number
+      // Vendidas por fuera del reparto (dirección, cortesías): ya ocupan lugar.
+      sold_outside: number
       allocations: AllocationBoardRow[]
       roles: string[]
       role_options: AllocationRoleOption[]

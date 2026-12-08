@@ -1826,3 +1826,22 @@ al vender: por ejemplo, una madre compra dos, la suya entera y la del hijo con
   50%" y el desglose), en el link de las entradas, en la ficha y en la puerta,
   para que quien controla sepa cuál es la del descuento.
 - "Sumar entradas" también acepta con 50%, con las mismas reglas.
+
+## Lo vendido por fuera del reparto ocupa lugar
+
+Lo que vende dirección (y las cortesías) no sale de ningún cupo pero ocupa
+butaca. Antes el reparto solo se comparaba con la sala: se podía repartir la
+sala entera con ventas de dirección encima, y la corista después tenía cupo
+pero no lugar ("no queda cupo"). Ahora la cuenta es una sola, `lugares
+tomados` = vendido por fuera + el reparto (cada cupo sin bajar de lo que ya
+vendió). La función SQL `lugares_tomados` la usan las pantallas, y
+`FunctionSeats` la devuelve desglosada para validar.
+
+- Repartir de más: el tablero avisa "Llegaste al límite de la sala" y ofrece
+  ampliar el cupo de la función (dirección decide si entra más gente). Si la
+  función ya estaba pasada, se aceptan cambios que no la empeoren, para poder
+  ir bajando.
+- Dirección no vende un lugar que ya es de una corista: le salta que el resto
+  está repartido, y puede venderla sobre cupo o ampliar.
+- Una venta contra el propio cupo no cambia lo tomado, así que a las coristas
+  esto no les agrega ningún control.
