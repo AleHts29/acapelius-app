@@ -175,6 +175,20 @@ WHERE s.id = t.sale_id
   AND se.organization_id = sqlc.arg(organization_id)::bigint
 RETURNING t.*;
 
+-- name: RemoveTicketFromSale :one
+-- Al anular una entrada suelta la venta pasa a tener una menos y baja su
+-- monto en lo que valia esa entrada.
+UPDATE sales s
+SET quantity = s.quantity - 1,
+    discounted_qty = s.discounted_qty - CASE WHEN sqlc.arg(discounted)::boolean THEN 1 ELSE 0 END,
+    amount_cents = s.amount_cents - sqlc.arg(share_cents)::bigint
+FROM functions f
+JOIN seasons se ON se.id = f.season_id
+WHERE f.id = s.function_id
+  AND s.id = sqlc.arg(id)::bigint
+  AND se.organization_id = sqlc.arg(organization_id)::bigint
+RETURNING s.*;
+
 -- name: CountTicketsBySaleAndStatus :one
 -- El caller ya resolvio la venta con GetSale (acotado).
 SELECT count(*) FROM tickets WHERE sale_id = $1 AND status = sqlc.arg(status)::text;
@@ -233,8 +247,9 @@ SET paid_cents = c.total,
 FROM (
   SELECT
     COALESCE(SUM(p.amount_cents), 0)::bigint AS total,
+    -- Las devoluciones (negativas) no cambian como pago.
     (SELECT p2.method FROM sale_payments p2
-     WHERE p2.sale_id = sqlc.arg(sale_id)::bigint
+     WHERE p2.sale_id = sqlc.arg(sale_id)::bigint AND p2.amount_cents > 0
      ORDER BY p2.created_at DESC, p2.id DESC LIMIT 1) AS last_method
   FROM sale_payments p WHERE p.sale_id = sqlc.arg(sale_id)::bigint
 ) c

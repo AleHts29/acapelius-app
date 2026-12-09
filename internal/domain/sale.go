@@ -152,3 +152,45 @@ func ValidateSalePayment(isComp bool, amountCents, balance int64, method Payment
 	}
 	return nil
 }
+
+// Errores de anular una entrada suelta y devolver plata.
+var (
+	ErrLastTicket      = errors.New("es la única entrada que queda: anulá la venta entera")
+	ErrNoTicketToVoid  = errors.New("no queda ninguna entrada de ese tipo sin usar para anular")
+	ErrRefundOverPaid  = errors.New("la devolución es mayor a lo que se cobró de más")
+	ErrRefundAmount    = errors.New("el monto de la devolución tiene que ser mayor a cero")
+	ErrPaymentNegative = errors.New("sin ese cobro quedaría devuelto más de lo cobrado: quitá primero la devolución")
+)
+
+// TicketShare: cuanto de la venta vale una entrada, para descontarla al
+// anularla. Sale del monto congelado y no del precio de hoy, que puede haber
+// cambiado. Se cuenta en medias entradas: una comun son dos medias y una con
+// 50% es una.
+func TicketShare(amountCents int64, quantity, discounted int32, isDiscounted bool) int64 {
+	medias := int64(2*(quantity-discounted) + discounted)
+	if medias <= 0 {
+		return 0
+	}
+	if isDiscounted {
+		return amountCents / medias
+	}
+	return amountCents * 2 / medias
+}
+
+// ValidateRefund: devolverle al comprador lo que pago de mas (paid -
+// amount), no mas que eso.
+func ValidateRefund(amountCents, overpaid int64, method PaymentMethod) error {
+	if amountCents <= 0 {
+		return ErrRefundAmount
+	}
+	if method != MethodCash && method != MethodTransfer {
+		if method == "" {
+			return ErrPaymentMethodMissing
+		}
+		return ErrPaymentMethodInvalid
+	}
+	if amountCents > overpaid {
+		return ErrRefundOverPaid
+	}
+	return nil
+}

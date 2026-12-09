@@ -1007,6 +1007,11 @@ func (s *Server) handleDeleteSalePayment(w http.ResponseWriter, r *http.Request)
 		httpx.Internal(w, r, err)
 		return
 	}
+	// Quitar el cobro y dejar la devolucion: lo cobrado quedaria negativo.
+	if updated.PaidCents < 0 {
+		mapDomainError(w, domain.ErrPaymentNegative)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -1139,6 +1144,162 @@ func (s *Server) handleVoidTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]sqlcgen.Ticket{"ticket": ticket})
+}
+
+// ============================================================================
+// Anular una entrada suelta y devolver la plata (solo direccion)
+// ============================================================================
+
+type voidOneTicketRequest struct {
+	// Discounted: si se anula una con 50% o una comun. Se anula la ultima de
+	// ese tipo que todavia no ingreso.
+	Discounted bool `json:"discounted"`
+}
+
+// handleVoidOneTicket: POST /api/sales/{id}/void-ticket — alguien de la venta
+// no viene. La venta pasa a tener una entrada menos y baja su monto en lo que
+// valia esa; si ya estaba paga, queda plata para devolver (refund_cents). El
+// QR de esa entrada deja de servir en la puerta y el lugar vuelve al cupo de
+// la corista. Si es la ultima que queda, se anula la venta entera.
+func (s *Server) handleVoidOneTicket(w http.ResponseWriter, r *http.Request) {
+	var req voidOneTicketRequest
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	sale, ok := s.loadOwnedSale(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	org := s.org(ctx)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := s.queries.WithTx(tx)
+
+	// El lock de la funcion serializa con las ventas, la puerta y otras
+	// anulaciones; la venta se vuelve a leer adentro.
+	if _, err := q.GetFunctionForUpdate(ctx, sqlcgen.GetFunctionForUpdateParams{ID: sale.FunctionID, OrganizationID: org}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if sale, err = q.GetSale(ctx, sqlcgen.GetSaleParams{ID: sale.ID, OrganizationID: org}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if sale.VoidedAt != nil {
+		mapDomainError(w, domain.ErrSaleVoided)
+		return
+	}
+	tickets, err := q.ListTicketsBySale(ctx, sale.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	var vivas int
+	var elegida *sqlcgen.Ticket
+	for i := range tickets {
+		t := &tickets[i]
+		if domain.TicketStatus(t.Status) == domain.TicketVoid {
+			continue
+		}
+		vivas++
+		if domain.TicketStatus(t.Status) == domain.TicketIssued && t.Discounted == req.Discounted {
+			elegida = t
+		}
+	}
+	if vivas <= 1 {
+		mapDomainError(w, domain.ErrLastTicket)
+		return
+	}
+	if elegida == nil {
+		mapDomainError(w, domain.ErrNoTicketToVoid)
+		return
+	}
+
+	share := domain.TicketShare(sale.AmountCents, sale.Quantity, sale.DiscountedQty, elegida.Discounted)
+	if _, err := q.VoidTicket(ctx, sqlcgen.VoidTicketParams{ID: elegida.ID, OrganizationID: org}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if _, err := q.RemoveTicketFromSale(ctx, sqlcgen.RemoveTicketFromSaleParams{
+		Discounted: elegida.Discounted, ShareCents: share, ID: sale.ID, OrganizationID: org,
+	}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	updated, err := q.RecalcSalePayment(ctx, sale.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"sale":         updated,
+		"refund_cents": max(updated.PaidCents-updated.AmountCents, 0),
+	})
+}
+
+type createRefundRequest struct {
+	AmountCents int64  `json:"amount_cents"`
+	Method      string `json:"method"`
+}
+
+// handleCreateRefund: POST /api/sales/{id}/refunds — registra que al
+// comprador se le devolvio lo que pago de mas (despues de anular una
+// entrada). Queda como un cobro negativo: lo cobrado de la venta, y con eso
+// la rendicion de la corista, baja solo.
+func (s *Server) handleCreateRefund(w http.ResponseWriter, r *http.Request) {
+	var req createRefundRequest
+	if !httpx.DecodeJSON(w, r, &req) {
+		return
+	}
+	sale, ok := s.loadOwnedSale(w, r)
+	if !ok {
+		return
+	}
+	if sale.VoidedAt != nil {
+		mapDomainError(w, domain.ErrSaleVoided)
+		return
+	}
+	if err := domain.ValidateRefund(req.AmountCents, sale.PaidCents-sale.AmountCents, domain.PaymentMethod(req.Method)); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+
+	ctx := r.Context()
+	user := auth.MustUserFrom(ctx)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := s.queries.WithTx(tx)
+
+	if _, err := q.CreateSalePayment(ctx, sqlcgen.CreateSalePaymentParams{
+		SaleID: sale.ID, AmountCents: -req.AmountCents, Method: req.Method, UserID: user.ID,
+	}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	updated, err := q.RecalcSalePayment(ctx, sale.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	s.salePaymentsResponse(w, r, updated)
 }
 
 // Helpers del cursor para el export, que arma sus propias paginas.

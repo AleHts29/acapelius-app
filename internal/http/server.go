@@ -208,6 +208,8 @@ func (s *Server) Handler() http.Handler {
 					admin.Patch("/sales/{id}/details", s.handleUpdateSaleDetails)
 					admin.Get("/functions/{id}/door-devices", s.handleDoorDevices)
 					admin.Post("/tickets/{id}/void", s.handleVoidTicket)
+					admin.Post("/sales/{id}/void-ticket", s.handleVoidOneTicket)
+					admin.Post("/sales/{id}/refunds", s.handleCreateRefund)
 					admin.Get("/reports/attendance", s.handleAttendanceReport)
 					admin.Get("/reports/attention", s.handleAttention)
 					admin.Get("/reports/direccion", s.handleDireccion)

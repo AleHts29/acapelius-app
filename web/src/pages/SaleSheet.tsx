@@ -73,6 +73,8 @@ export function SaleSheet({
   const [sumando, setSumando] = useState(sumarAlAbrir)
   // Cuántas se le sumaron con la ficha abierta: el WhatsApp lo cuenta.
   const [sumadas, setSumadas] = useState(0)
+  // Alguien no viene: anular una entrada suelta (sólo dirección).
+  const [anulando, setAnulando] = useState(false)
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: salesQueryKey })
@@ -147,7 +149,21 @@ export function SaleSheet({
     onError: (err) => fail(err, 'No se pudo quitar el cobro.'),
   })
 
-  const ocupado = setPayment.isPending || addPayment.isPending || delPayment.isPending
+  // Se anuló una entrada ya paga: registrar que se le devolvió su parte.
+  const devolver = useMutation({
+    meta: { exito: 'Devolución registrada' },
+    mutationFn: ({ cents, method }: { cents: number; method: PaymentMethod }) =>
+      api.refundSale(sale.id, cents, method),
+    onSuccess: (data, { cents, method }) => {
+      tomarRespuesta(data)
+      setNotice(
+        `Devolución registrada: ${formatMoney(cents)} ${method === 'cash' ? 'en efectivo' : 'por transferencia'}.`,
+      )
+    },
+    onError: (err) => fail(err, 'No se pudo registrar la devolución.'),
+  })
+
+  const ocupado = setPayment.isPending || addPayment.isPending || delPayment.isPending || devolver.isPending
 
   function registrarParcial() {
     const cents = pesosToCents(monto)
@@ -213,6 +229,8 @@ export function SaleSheet({
   const cobrable = viva && !sale.is_comp
   const falta = sale.amount_cents - sale.paid_cents
   const debe = cobrable && falta > 0
+  // Cobró de más: se anuló una entrada que ya estaba paga.
+  const aDevolver = cobrable ? Math.max(sale.paid_cents - sale.amount_cents, 0) : 0
   const pago = cobrable && falta <= 0
   const metodoDe = (m: PaymentMethod | null) => (m === 'transfer' ? 'transferencia' : 'efectivo')
 
@@ -303,7 +321,64 @@ export function SaleSheet({
         </section>
       )}
 
-      {sumando ? (
+      {aDevolver > 0 && (
+        <section className="cobrar" aria-label="Devolver">
+          <Figure label="Hay que devolverle" tone="warn">
+            {formatMoney(aDevolver)}
+          </Figure>
+          <p className="rs" style={{ margin: 0, whiteSpace: 'normal' }}>
+            Se anuló una entrada que ya estaba paga: cobró {formatMoney(sale.paid_cents)} y ahora el total es{' '}
+            {formatMoney(sale.amount_cents)}.
+          </p>
+          {isAdmin ? (
+            <>
+              <Label>¿Cómo se lo devolvieron?</Label>
+              <div className="cobrar__b">
+                <Button disabled={ocupado} onClick={() => devolver.mutate({ cents: aDevolver, method: 'cash' })}>
+                  En efectivo
+                </Button>
+                <Button disabled={ocupado} onClick={() => devolver.mutate({ cents: aDevolver, method: 'transfer' })}>
+                  Por transferencia
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className="rs" style={{ margin: 0, whiteSpace: 'normal' }}>
+              Cuando se lo devuelvan, dirección lo registra.
+            </p>
+          )}
+        </section>
+      )}
+
+      {anulando ? (
+        <AnularEntrada
+          sale={sale}
+          onCancel={() => setAnulando(false)}
+          onDone={(s, devolverCents) => {
+            setSale((prev) => ({
+              ...prev,
+              quantity: s.quantity,
+              discounted_qty: s.discounted_qty,
+              amount_cents: s.amount_cents,
+              paid_cents: s.paid_cents,
+              payment_status: s.payment_status,
+              payment_method: s.payment_method,
+            }))
+            setAnulando(false)
+            setError(null)
+            setNotice(
+              `Se anuló 1 entrada: ahora tiene ${s.quantity}. Su QR ya no sirve en la puerta.` +
+                (devolverCents > 0 ? ` Hay que devolverle ${formatMoney(devolverCents)}.` : '') +
+                (sale.buyer_email ? ' Reenviale el QR para que le queden sólo las que valen.' : ''),
+            )
+            void queryClient.invalidateQueries({ queryKey: ['sale-payments', sale.id] })
+            void queryClient.invalidateQueries({ queryKey: ['my-allocations'] })
+            void queryClient.invalidateQueries({ queryKey: ['functions'] })
+            void queryClient.invalidateQueries({ queryKey: ['function-allocations', sale.function_id] })
+            refresh()
+          }}
+        />
+      ) : sumando ? (
         <SumarEntradas
           sale={sale}
           isAdmin={isAdmin}
@@ -362,14 +437,22 @@ export function SaleSheet({
             {cobros.map((cobro) => (
               <Row
                 key={cobro.id}
-                title={`${formatMoney(cobro.amount_cents)} · ${metodoDe(cobro.method)}`}
+                title={
+                  cobro.amount_cents < 0
+                    ? `Devolución ${formatMoney(-cobro.amount_cents)} · ${metodoDe(cobro.method)}`
+                    : `${formatMoney(cobro.amount_cents)} · ${metodoDe(cobro.method)}`
+                }
                 sub={`${dayLabel(cobro.created_at)} · ${cobro.by_name}`}
                 status={
                   <button
                     className="card__a"
                     type="button"
                     disabled={ocupado}
-                    aria-label={`Quitar el cobro de ${formatMoney(cobro.amount_cents)}`}
+                    aria-label={
+                      cobro.amount_cents < 0
+                        ? `Quitar la devolución de ${formatMoney(-cobro.amount_cents)}`
+                        : `Quitar el cobro de ${formatMoney(cobro.amount_cents)}`
+                    }
                     onClick={() => delPayment.mutate(cobro.id)}
                   >
                     Quitar
@@ -385,7 +468,18 @@ export function SaleSheet({
         <div>
           <Label>Más</Label>
           <div className="mini" style={{ marginTop: 7 }}>
-            {funcionPorVenir && !sumando && !editando && (
+            {isAdmin && funcionPorVenir && !sumando && !editando && !anulando && sale.quantity > 1 && (
+              <Row
+                title="Anular una entrada"
+                sub="Alguien no viene: baja el total y su QR deja de servir"
+                onClick={() => {
+                  setNotice(null)
+                  setError(null)
+                  setAnulando(true)
+                }}
+              />
+            )}
+            {funcionPorVenir && !sumando && !editando && !anulando && (
               <Row
                 title="Sumar entradas"
                 sub="Viene con alguien más: mismo link, una entrada más"
@@ -873,6 +967,85 @@ function SumarEntradas({
         )}
       </div>
     </form>
+  )
+}
+
+/** Lo que vale una entrada de la venta, del monto congelado (como el server):
+ *  en medias entradas, una común son dos y una con 50% es una. */
+function parteDeUnaEntrada(amount: number, cantidad: number, conDescuento: number, esConDescuento: boolean) {
+  const medias = 2 * (cantidad - conDescuento) + conDescuento
+  if (medias <= 0) return 0
+  return esConDescuento ? Math.floor(amount / medias) : Math.floor((amount * 2) / medias)
+}
+
+/**
+ * Sólo dirección: alguien de la venta no viene. Se anula una entrada (la
+ * última de ese tipo que todavía no entró), la venta queda con una menos y su
+ * total baja en lo que valía esa. Si ya estaba paga, queda para devolver.
+ */
+function AnularEntrada({
+  sale,
+  onCancel,
+  onDone,
+}: {
+  sale: SaleListItem
+  onCancel: () => void
+  onDone: (sale: Sale, devolverCents: number) => void
+}) {
+  const conDescuento = sale.discounted_qty ?? 0
+  const comunes = sale.quantity - conDescuento
+  const [media, setMedia] = useState(comunes === 0)
+  const [error, setError] = useState<string | null>(null)
+
+  const anular = useMutation({
+    meta: { exito: 'Entrada anulada' },
+    mutationFn: () => api.voidOneTicket(sale.id, media),
+    onSuccess: ({ sale: s, refund_cents }) => onDone(s, refund_cents),
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'No se pudo anular la entrada.'),
+  })
+
+  const parte = sale.is_comp ? 0 : parteDeUnaEntrada(sale.amount_cents, sale.quantity, conDescuento, media)
+  const total = sale.amount_cents - parte
+  const devolver = Math.max(sale.paid_cents - total, 0)
+
+  return (
+    <section
+      className="mini"
+      aria-label="Anular una entrada"
+      style={{ padding: 'var(--s3)', display: 'flex', flexDirection: 'column', gap: 'var(--s2)' }}
+    >
+      <Label>Anular una entrada</Label>
+      {error && (
+        <p className="st st--bad" role="alert" style={{ margin: 0, whiteSpace: 'normal' }}>
+          {error}
+        </p>
+      )}
+      {conDescuento > 0 && comunes > 0 && (
+        <Seg<'comun' | 'media'>
+          label="Cuál"
+          value={media ? 'media' : 'comun'}
+          onChange={(v) => setMedia(v === 'media')}
+          options={[
+            { value: 'comun', label: 'Común' },
+            { value: 'media', label: 'Con 50%' },
+          ]}
+        />
+      )}
+      <p className="rs" style={{ margin: 0, whiteSpace: 'normal' }}>
+        Pasa de {sale.quantity} a {sale.quantity - 1} entradas
+        {sale.is_comp ? '' : ` y el total baja de ${formatMoney(sale.amount_cents)} a ${formatMoney(total)}`}.
+        {devolver > 0 ? ` Ya pagó: hay que devolverle ${formatMoney(devolver)}.` : ''} El QR de esa entrada deja de
+        servir en la puerta y su lugar queda libre. No se puede deshacer.
+      </p>
+      <div style={{ display: 'flex', gap: 'var(--s1)', flexWrap: 'wrap' }}>
+        <Button type="button" onClick={onCancel}>
+          Cancelar
+        </Button>
+        <Button go disabled={anular.isPending} onClick={() => anular.mutate()}>
+          {anular.isPending ? 'Anulando…' : 'Anular 1 entrada'}
+        </Button>
+      </div>
+    </section>
   )
 }
 

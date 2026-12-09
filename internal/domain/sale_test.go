@@ -112,3 +112,39 @@ func TestValidatePaymentChange(t *testing.T) {
 		t.Fatalf("cortesia con pago: %v", err)
 	}
 }
+
+func TestTicketShare(t *testing.T) {
+	t.Parallel()
+
+	// 5 a $40.000: cada una vale $40.000.
+	if got := domain.TicketShare(20000000, 5, 0, false); got != 4000000 {
+		t.Fatalf("5 × $40.000: %d", got)
+	}
+	// 1 entera + 1 con 50% a $8.000 = $12.000.
+	if got := domain.TicketShare(1200000, 2, 1, false); got != 800000 {
+		t.Fatalf("la entera vale $8.000: %d", got)
+	}
+	if got := domain.TicketShare(1200000, 2, 1, true); got != 400000 {
+		t.Fatalf("la de 50%% vale $4.000: %d", got)
+	}
+	if got := domain.TicketShare(0, 3, 0, false); got != 0 {
+		t.Fatalf("una cortesia no devuelve nada: %d", got)
+	}
+}
+
+func TestValidateRefund(t *testing.T) {
+	t.Parallel()
+
+	if err := domain.ValidateRefund(4000000, 4000000, domain.MethodTransfer); err != nil {
+		t.Fatalf("devolver lo cobrado de mas: %v", err)
+	}
+	if err := domain.ValidateRefund(4000001, 4000000, domain.MethodCash); !errors.Is(err, domain.ErrRefundOverPaid) {
+		t.Fatalf("no se devuelve de mas: %v", err)
+	}
+	if err := domain.ValidateRefund(0, 4000000, domain.MethodCash); !errors.Is(err, domain.ErrRefundAmount) {
+		t.Fatalf("monto cero: %v", err)
+	}
+	if err := domain.ValidateRefund(100, 4000000, ""); !errors.Is(err, domain.ErrPaymentMethodMissing) {
+		t.Fatalf("sin metodo: %v", err)
+	}
+}

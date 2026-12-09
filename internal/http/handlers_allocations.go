@@ -125,9 +125,9 @@ func (s *Server) handleFunctionAllocationBoard(w http.ResponseWriter, r *http.Re
 		// Lugares que ya no se pueden repartir: lo vendido por fuera del
 		// reparto (direccion, cortesias).
 		"sold_outside": seats.Outside(),
-		"allocations":    rows,
-		"roles":          rolesDelReparto(function.AllocationRoles, opciones),
-		"role_options":   opciones,
+		"allocations":  rows,
+		"roles":        rolesDelReparto(function.AllocationRoles, opciones),
+		"role_options": opciones,
 	})
 }
 

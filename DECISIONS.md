@@ -1845,3 +1845,18 @@ vendió). La función SQL `lugares_tomados` la usan las pantallas, y
   está repartido, y puede venderla sobre cupo o ampliar.
 - Una venta contra el propio cupo no cambia lo tomado, así que a las coristas
   esto no les agrega ningún control.
+
+## Anular una entrada suelta y devolver su parte
+
+Alguien de una venta no viene. Dirección (sólo dirección, como anular una
+venta) anula una entrada desde la ficha: la última de ese tipo que todavía no
+entró. La venta queda con una menos y su monto baja en lo que valía esa
+entrada, calculado del monto congelado y no del precio de hoy. Su QR deja de
+servir en la puerta y el lugar vuelve al cupo de quien la vendió. La última
+entrada no se anula sola: para eso está anular la venta.
+
+Si la venta ya estaba paga, queda plata para devolver. La devolución se
+registra en la ficha (efectivo o transferencia) como un cobro negativo: lo
+cobrado baja solo, la venta sigue paga y la rendición de la corista cuenta lo
+que de verdad le quedó. No se puede quitar el cobro original dejando la
+devolución.

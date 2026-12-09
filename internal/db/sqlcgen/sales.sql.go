@@ -794,8 +794,9 @@ SET paid_cents = c.total,
 FROM (
   SELECT
     COALESCE(SUM(p.amount_cents), 0)::bigint AS total,
+    -- Las devoluciones (negativas) no cambian como pago.
     (SELECT p2.method FROM sale_payments p2
-     WHERE p2.sale_id = $1::bigint
+     WHERE p2.sale_id = $1::bigint AND p2.amount_cents > 0
      ORDER BY p2.created_at DESC, p2.id DESC LIMIT 1) AS last_method
   FROM sale_payments p WHERE p.sale_id = $1::bigint
 ) c
@@ -868,6 +869,60 @@ func (q *Queries) RecordEmailSend(ctx context.Context, arg RecordEmailSendParams
 		&i.Status,
 		&i.Error,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const removeTicketFromSale = `-- name: RemoveTicketFromSale :one
+UPDATE sales s
+SET quantity = s.quantity - 1,
+    discounted_qty = s.discounted_qty - CASE WHEN $1::boolean THEN 1 ELSE 0 END,
+    amount_cents = s.amount_cents - $2::bigint
+FROM functions f
+JOIN seasons se ON se.id = f.season_id
+WHERE f.id = s.function_id
+  AND s.id = $3::bigint
+  AND se.organization_id = $4::bigint
+RETURNING s.id, s.function_id, s.seller_id, s.code, s.buyer_name, s.buyer_email, s.buyer_phone, s.quantity, s.amount_cents, s.payment_status, s.payment_method, s.is_comp, s.notes, s.voided_at, s.created_at, s.paid_cents, s.over_capacity, s.direct_to_box, s.discounted_qty
+`
+
+type RemoveTicketFromSaleParams struct {
+	Discounted     bool  `json:"discounted"`
+	ShareCents     int64 `json:"share_cents"`
+	ID             int64 `json:"id"`
+	OrganizationID int64 `json:"organization_id"`
+}
+
+// Al anular una entrada suelta la venta pasa a tener una menos y baja su
+// monto en lo que valia esa entrada.
+func (q *Queries) RemoveTicketFromSale(ctx context.Context, arg RemoveTicketFromSaleParams) (Sale, error) {
+	row := q.db.QueryRow(ctx, removeTicketFromSale,
+		arg.Discounted,
+		arg.ShareCents,
+		arg.ID,
+		arg.OrganizationID,
+	)
+	var i Sale
+	err := row.Scan(
+		&i.ID,
+		&i.FunctionID,
+		&i.SellerID,
+		&i.Code,
+		&i.BuyerName,
+		&i.BuyerEmail,
+		&i.BuyerPhone,
+		&i.Quantity,
+		&i.AmountCents,
+		&i.PaymentStatus,
+		&i.PaymentMethod,
+		&i.IsComp,
+		&i.Notes,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.PaidCents,
+		&i.OverCapacity,
+		&i.DirectToBox,
+		&i.DiscountedQty,
 	)
 	return i, err
 }

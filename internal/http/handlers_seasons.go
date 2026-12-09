@@ -413,8 +413,14 @@ func mapDomainError(w http.ResponseWriter, err error) bool {
 		errors.Is(err, domain.ErrSettlementAmountInvalid),
 		errors.Is(err, domain.ErrPaymentAmountInvalid),
 		errors.Is(err, domain.ErrPaymentOverBalance),
+		errors.Is(err, domain.ErrRefundAmount),
+		errors.Is(err, domain.ErrRefundOverPaid),
 		errors.Is(err, domain.ErrSettlementMethodInvalid):
 		status, code = http.StatusBadRequest, httpx.CodeValidation
+	case errors.Is(err, domain.ErrLastTicket),
+		errors.Is(err, domain.ErrNoTicketToVoid),
+		errors.Is(err, domain.ErrPaymentNegative):
+		status, code = http.StatusConflict, httpx.CodeConflict
 	default:
 		return false
 	}

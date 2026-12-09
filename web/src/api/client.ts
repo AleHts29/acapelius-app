@@ -745,6 +745,14 @@ export const api = {
   resendSaleEmail: (id: number) =>
     request<{ email_status: EmailStatus }>('POST', `/sales/${id}/resend-email`),
   voidSale: (id: number) => request<{ sale: Sale }>('POST', `/sales/${id}/void`),
+  /** Sólo dirección: alguien de la venta no viene. Anula una entrada (la
+   *  última de ese tipo que no entró) y baja el total; si ya estaba paga,
+   *  `refund_cents` es lo que hay que devolverle. */
+  voidOneTicket: (id: number, discounted = false) =>
+    request<{ sale: Sale; refund_cents: number }>('POST', `/sales/${id}/void-ticket`, { discounted }),
+  /** Sólo dirección: registra que se le devolvió lo cobrado de más. */
+  refundSale: (id: number, amountCents: number, method: PaymentMethod) =>
+    request<SalePayments>('POST', `/sales/${id}/refunds`, { amount_cents: amountCents, method }),
   /** Viene con alguien más: le suma entradas a la misma venta (mismo link).
    *  Las nuevas van al precio de hoy; si estaba paga, queda debiendo esas. */
   addTickets: (id: number, quantity: number, overCapacity = false, discounted = 0) =>
